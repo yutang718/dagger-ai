@@ -1,77 +1,43 @@
-"""Dagger-AI tool-runner — an isolated sidecar that executes pentest tools.
-
-The main app never runs offensive binaries itself; it calls this service over
-the internal Docker network. Keeping the toolchain in one container (a) isolates
-it, (b) lets us enforce a safety gate on every invocation, and (c) mirrors the
-sandbox model used by Strix/PentAGI.
-
-Safety gate:
-  * A shared token (TOOL_RUNNER_TOKEN) must match — only the app may drive it.
-  * Link-local / cloud-metadata addresses are refused unless allow_internal is
-    explicitly set (used only for the bundled lab target), so the platform can't
-    be turned against its own host's metadata service.
-"""
+"""Authenticated status API for the sidecar's registered tool inventory."""
 from __future__ import annotations
 
-import ipaddress
+import hmac
 import os
-import shutil
-import socket
-import subprocess
-import threading
-from urllib.parse import urlparse
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-import tools
+if __package__:
+    from . import tools
+else:
+    import tools
 
 app = FastAPI(title="Dagger-AI tool-runner")
 TOKEN = os.getenv("TOOL_RUNNER_TOKEN", "")
+BLOCKED = "Tool execution requires destination enforcement for the entire job."
 
 
 @app.on_event("startup")
-def _refresh_nuclei_templates():
-    """Pull the latest nuclei templates in the background on every start, so
-    recent CVEs (e.g. new PHP CVEs) are detectable without rebuilding the image.
-    Non-blocking: the API is available immediately while templates update."""
-    if not shutil.which("nuclei"):
-        return
+def validate_runner_token():
+    if (len(TOKEN.strip()) < 32 or len(set(TOKEN)) < 12
+            or TOKEN in {"dagger-local-runner", "paste-a-64-char-random-hex-string-here"}):
+        raise RuntimeError("Set TOOL_RUNNER_TOKEN to an independent random secret.")
 
-    def _run():
-        try:
-            subprocess.run(["nuclei", "-update-templates", "-silent"],
-                           timeout=600, capture_output=True)
-        except Exception:
-            pass
 
-    threading.Thread(target=_run, daemon=True).start()
+def _auth(x_runner_token: str = Header(default="")):
+    if not TOKEN or not hmac.compare_digest(x_runner_token.encode(), TOKEN.encode()):
+        raise HTTPException(401, "bad runner token")
 
 
 class RunIn(BaseModel):
     tool: str
-    target: str
-    options: dict = {}
-    allow_internal: bool = False
-    cookies: str = ""        # authenticated testing: Cookie header value
-    auth_header: str = ""    # authenticated testing: Authorization header value
 
 
-def _host(target: str) -> str:
-    if "://" in target:
-        return urlparse(target).hostname or target
-    return target.split("/")[0].split(":")[0]
-
-
-def _is_internal(host: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        try:
-            ip = ipaddress.ip_address(socket.gethostbyname(host))
-        except (socket.gaierror, ValueError):
-            return False
-    return ip.is_link_local or ip.is_loopback or (ip.version == 4 and str(ip).startswith("169.254"))
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, _exc):
+    return JSONResponse({"detail": "Invalid runner request"}, status_code=422)
 
 
 @app.get("/health")
@@ -79,29 +45,16 @@ def health():
     return {"status": "ok", "role": "tool-runner"}
 
 
-@app.get("/tools")
-def list_tools(x_runner_token: str = Header(default="")):
-    _auth(x_runner_token)
-    return {"tools": tools.available_tools()}
+@app.get("/tools", dependencies=[Depends(_auth)])
+def list_tools():
+    return {"tools": dict.fromkeys(tools.REGISTRY, False), "installed": tools.available_tools(),
+            "execution_blocked": BLOCKED}
 
 
-@app.post("/run")
-def run(body: RunIn, x_runner_token: str = Header(default="")):
-    _auth(x_runner_token)
-    fn = tools.REGISTRY.get(body.tool)
-    if not fn:
-        raise HTTPException(400, f"unknown tool: {body.tool}")
-    host = _host(body.target)
-    if _is_internal(host) and not body.allow_internal:
-        raise HTTPException(403, "refusing link-local/metadata/loopback target (safety gate)")
-    opts = dict(body.options or {})
-    if body.cookies:
-        opts["cookies"] = body.cookies
-    if body.auth_header:
-        opts["auth_header"] = body.auth_header
-    return fn(body.target, opts)
-
-
-def _auth(token: str):
-    if TOKEN and token != TOKEN:
-        raise HTTPException(401, "bad runner token")
+@app.post("/run", dependencies=[Depends(_auth)])
+def run(body: RunIn):
+    if body.tool not in tools.REGISTRY:
+        raise HTTPException(400, "unknown tool")
+    # A process may resolve, redirect, or open more destinations after launch.
+    # Fail closed until the worker can enforce scope at connection time.
+    raise HTTPException(403, {"status": "policy_denied", "message": BLOCKED})

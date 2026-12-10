@@ -1,0 +1,37 @@
+name: Runner isolation
+
+on:
+  push:
+    branches: [main, 'codex/runner-native-amd64']
+    paths:
+      - '.github/workflows/runner-isolation.yml'
+      - 'tool_runner/**'
+      - 'tests/test_runner_isolation.py'
+      - 'tests/runner-isolation-ci.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/runner-isolation.yml'
+      - 'tool_runner/**'
+      - 'tests/test_runner_isolation.py'
+      - 'tests/runner-isolation-ci.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  native-amd64:
+    name: Native AMD64 isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify native AMD64
+        run: |
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test "$(docker info --format '{{.Architecture}}')" = x86_64
+          printf 'Native AMD64 host and Docker daemon verified\n'
+      - name: Run the isolated Runner regression
+        run: sh tests/runner-isolation-ci.sh
