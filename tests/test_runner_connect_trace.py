@@ -1,8 +1,11 @@
 """Read kernel-rejected connect attempts from a fixed, isolated test child."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 import errno
+import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -25,10 +28,91 @@ _ENTRY = 1
 _EXIT = 2
 
 _PEERS = ((socket.AF_INET, "192.0.2.10", 443), (socket.AF_INET6, "2001:db8::10", 8443))
-_OLD_PEER = (socket.AF_INET, "93.184.216.34", 443)
-_NEW_PEER = (socket.AF_INET6, "2606:4700::1111", 443)
+_OLD_ANSWER = "93.184.216.34"
+_NEW_ANSWER = "93.184.216.35"
 _ORIGIN = "https://fixture.invalid"
+_DNS_QUESTION = b"\x07fixture\x07invalid\x00" + struct.pack("!HH", 1, 1)  # A, IN
+_DNS_QUERY = struct.pack("!6H", 42, 0x0100, 1, 0, 0, 0) + _DNS_QUESTION
+# One answer pointing back to the question name, with TTL zero and four IPv4 bytes.
+_DNS_RESPONSE = (
+    struct.pack("!6H", 42, 0x8180, 1, 1, 0, 0)
+    + _DNS_QUESTION
+    + struct.pack("!3HIH", 0xC00C, 1, 1, 0, 4)
+)
 _libc = ctypes.CDLL(None, use_errno=True)
+
+
+class _RedirectHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        port = self.server.server_port
+        if self.path != "/start" or self.headers.get("Host") != f"fixture.invalid:{port}":
+            self.send_error(404)
+            return
+        self.send_response(302)
+        self.send_header("Location", f"http://other.invalid:{port}/next")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+@contextmanager
+def _loopback_services():
+    # Only the test harness opens these loopback sockets. Trace children are
+    # forked after the harness closes its copies of the listeners.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns, HTTPServer(
+        ("127.0.0.1", 0), _RedirectHandler,
+    ) as http:
+        dns.bind(("127.0.0.1", 0))
+        dns.settimeout(5)
+        http.timeout = 5
+        dns_address = dns.getsockname()
+        http_port = http.server_port
+        pid = os.fork()
+        if pid == 0:
+            try:
+                for ip in (_OLD_ANSWER, _OLD_ANSWER, _NEW_ANSWER):
+                    query, client = dns.recvfrom(512)
+                    if query != _DNS_QUERY:
+                        raise AssertionError("Unexpected fixture DNS question")
+                    dns.sendto(_DNS_RESPONSE + socket.inet_pton(socket.AF_INET, ip), client)
+                http.handle_request()
+            except BaseException as error:
+                os.write(2, (str(error) + "\n").encode())
+                os._exit(1)
+            os._exit(0)
+
+    try:
+        yield dns_address, http_port
+    finally:
+        if os.waitpid(pid, os.WNOHANG) == (0, 0):
+            os.kill(pid, signal.SIGTERM)
+            os.waitpid(pid, 0)
+
+
+def _resolve(dns_address):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(2)
+        client.connect(dns_address)
+        client.send(_DNS_QUERY)
+        response = client.recv(512)
+    if len(response) != len(_DNS_RESPONSE) + 4 or not response.startswith(_DNS_RESPONSE):
+        raise AssertionError("Unexpected fixture DNS answer")
+    return (socket.inet_ntop(socket.AF_INET, response[-4:]),)
+
+
+def _redirect_location(http_port):
+    connection = http.client.HTTPConnection("127.0.0.1", http_port, timeout=2)
+    try:
+        connection.request("GET", "/start", headers={"Host": f"fixture.invalid:{http_port}"})
+        response = connection.getresponse()
+        location = response.getheader("Location")
+        if response.status != 302 or not location:
+            raise AssertionError("Expected a fixture HTTP redirect")
+        return location
+    finally:
+        connection.close()
 
 
 def _ptrace(request, pid=0, address=0, data=0):
@@ -165,11 +249,10 @@ class RunnerConnectTraceTests(unittest.TestCase):
         replay = EgressReplay(_ORIGIN)
         records = []
         with self.assertLogs("uvicorn.error", "INFO") as audit:
-            job = replay.dns(_ORIGIN, (_OLD_PEER[1],))
             pid = self._capture(_PEERS, lambda item: records.append(replay.audit_blocked_test_connect(**item)))
-        self.assertEqual([json.loads(record.getMessage()) for record in audit.records], [job, *records])
+        self.assertEqual([json.loads(record.getMessage()) for record in audit.records], records)
         for record in records:
-            self.assertEqual(record["job_id"], job["job_id"])
+            self.assertEqual(record["job_id"], records[0]["job_id"])
             self.assertEqual(record["pid"], pid)
             self.assertEqual(record["source"], "kernel_test")
             self.assertEqual(record["syscall_error"], "EPERM")
@@ -182,26 +265,29 @@ class RunnerConnectTraceTests(unittest.TestCase):
     def test_dns_changes_and_cross_origin_redirect_only_affect_their_own_job(self):
         from egress_audit import EgressReplay
 
-        first = EgressReplay(_ORIGIN)
-        second = EgressReplay(_ORIGIN)
         first_connects = []
         second_connects = []
 
         def on_first_denial(observation):
             first_connects.append(first.audit_blocked_test_connect(**observation))
-            # Update simulated HTTP events while the tracee is stopped, before
+            # Consume fresh fixture responses while the tracee is stopped, before
             # the next actual connect attempt.
             if len(first_connects) == 1:
-                first.dns(_ORIGIN, (_NEW_PEER[1],))
+                first.dns(origin, _resolve(dns_address))
             elif len(first_connects) == 3:
-                first.redirect(_ORIGIN, "https://other.invalid/")
+                first.redirect(origin, _redirect_location(http_port))
 
-        with self.assertLogs("uvicorn.error", "INFO") as audit:
-            first_id = first.dns(_ORIGIN, (_OLD_PEER[1],))["job_id"]
-            second_id = second.dns(_ORIGIN, (_OLD_PEER[1],))["job_id"]
-            first_pid = self._capture((_OLD_PEER, _OLD_PEER, _NEW_PEER, _NEW_PEER), on_first_denial)
+        with _loopback_services() as (dns_address, http_port), self.assertLogs("uvicorn.error", "INFO") as audit:
+            origin = f"http://fixture.invalid:{http_port}/start"
+            first = EgressReplay(origin)
+            second = EgressReplay(origin)
+            old_peer = (socket.AF_INET, _OLD_ANSWER, http_port)
+            new_peer = (socket.AF_INET, _NEW_ANSWER, http_port)
+            first_id = first.dns(origin, _resolve(dns_address))["job_id"]
+            second_id = second.dns(origin, _resolve(dns_address))["job_id"]
+            first_pid = self._capture((old_peer, old_peer, new_peer, new_peer), on_first_denial)
             second_pid = self._capture(
-                (_OLD_PEER, _NEW_PEER),
+                (old_peer, new_peer),
                 lambda item: second_connects.append(second.audit_blocked_test_connect(**item)),
             )
 
@@ -224,6 +310,7 @@ class RunnerConnectTraceTests(unittest.TestCase):
             ],
         )
         self.assertEqual([record["sequence"] for record in first_events], list(range(1, 8)))
+        self.assertEqual(first_events[5]["destination"], {"scheme": "http", "host": "other.invalid", "port": http_port})
         self.assertEqual([record["dns_sequence"] for record in first_connects], [1, 3, 3, None])
         self.assertEqual([record["pid"] for record in first_connects], [first_pid] * 4)
         self.assertEqual([record["sequence"] for record in second_events], [1, 2, 3])
@@ -232,7 +319,7 @@ class RunnerConnectTraceTests(unittest.TestCase):
         self.assertEqual([record["pid"] for record in second_connects], [second_pid] * 2)
         self.assertTrue(all(record["outbound"] == "blocked" for record in records))
         self.assertTrue(all(record["syscall_error"] == "EPERM" for record in first_connects + second_connects))
-        print("DNS changes, cross-origin redirects and kernel denials were correlated by job ID")
+        print("Loopback DNS changes, HTTP redirects and kernel denials were correlated by job ID")
 
 
 if __name__ == "__main__":
