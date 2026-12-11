@@ -36,8 +36,9 @@ docker run -d --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --name "$run_id" --mount "$socket_mount" \
     -e "TOOL_RUNNER_TOKEN=$token" "$image" >/dev/null
 
-if ! receipts=$(docker run -i --rm --network none --read-only --cap-drop ALL \
+if ! receipts=$(docker run -i --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --mount "$socket_mount,readonly" -e "TOOL_RUNNER_TOKEN=$token" \
+    --mount "type=bind,source=$PWD/tests/test_runner_connect_trace.py,target=/srv/test_runner_connect_trace.py,readonly" \
     --entrypoint python3 "$image" - <<'PYTHON'
 from concurrent.futures import ThreadPoolExecutor
 import http.client
@@ -48,6 +49,8 @@ import sys
 from threading import Barrier
 import time
 from uuid import UUID, uuid4
+
+from test_runner_connect_trace import capture_concurrent_job_chains
 
 
 class Control(http.client.HTTPConnection):
@@ -105,6 +108,8 @@ def denied(payload):
     return detail["request_id"], detail["job_id"]
 
 
+chain_job_ids = [uuid4().hex, uuid4().hex]
+chains = capture_concurrent_job_chains(chain_job_ids, lambda job_id: denied(dict(job, job_id=job_id)))
 job_ids = [uuid4().hex for _ in range(7)]
 job_ids.append(job_ids[0])  # A retry must still have a distinct request ID.
 ready = Barrier(len(job_ids), timeout=5)
@@ -119,12 +124,13 @@ def submit(job_id):
 
 with ThreadPoolExecutor(max_workers=len(job_ids)) as pool:
     receipts = list(pool.map(submit, job_ids))
+receipts.extend((request_id, records[0]["job_id"]) for request_id, records in chains.items())
 legacy_request_id, legacy_job_id = denied(job)
-assert legacy_job_id not in job_ids
+assert legacy_job_id not in job_ids + chain_job_ids
 receipts.append((legacy_request_id, legacy_job_id))
 assert len(dict(receipts)) == len(receipts)
 print("Authenticated /run returned 403 policy_denied", file=sys.stderr)
-print(json.dumps(dict(receipts)))
+print(json.dumps({"receipts": dict(receipts), "chains": chains}))
 PYTHON
 )
 then
@@ -147,8 +153,20 @@ for line in sys.stdin:
     assert record["outbound"] == "blocked" and record["reason"] == "execution_disabled"
     assert record["request_id"] not in observed
     observed[record["request_id"]] = record["job_id"]
-assert observed == expected, (observed, expected)
+assert observed == expected["receipts"], (observed, expected["receipts"])
 print("Concurrent request and legacy 403 responses each matched one denial audit by request and job ID")
+
+chains = expected["chains"]
+assert len(chains) == 2
+job_ids, pids, ports = set(), set(), set()
+for request_id, events in chains.items():
+    job_id = observed[request_id]
+    assert {event["job_id"] for event in events} == {job_id}
+    job_ids.add(job_id)
+    pids.add(events[1]["pid"])
+    ports.add(events[1]["peer_port"])
+assert len(job_ids) == len(pids) == len(ports) == len(chains)
+print("Concurrent Runner 403, DNS, HTTP 302 and kernel denials formed separate audit chains by job ID")
 ' "$receipts"
 
 docker exec "$run_id" python3 -c '

@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from urllib.parse import urljoin, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 _LOG = logging.getLogger("uvicorn.error")
@@ -93,9 +93,9 @@ class EgressReplay:
     Neither can authorize Runner execution.
     """
 
-    def __init__(self, approved_origin: str):
+    def __init__(self, approved_origin: str, *, job_id: UUID | None = None):
         self._scope = _origin(approved_origin)
-        self._job_id = uuid4().hex
+        self._job_id = (uuid4() if job_id is None else job_id).hex
         self._sequence = 0
         self._resolution: _Resolution | None = None
 

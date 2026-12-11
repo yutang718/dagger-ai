@@ -7,6 +7,7 @@ import errno
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import signal
@@ -14,6 +15,7 @@ import socket
 import struct
 import sys
 import unittest
+from uuid import UUID
 
 
 # Linux ptrace UAPI. The fixture only reads syscall information and sockaddr bytes.
@@ -39,6 +41,15 @@ _DNS_RESPONSE = (
     + _DNS_QUESTION
     + struct.pack("!3HIH", 0xC00C, 1, 1, 0, 4)
 )
+_DNS_CHANGE_CHAIN = [
+    ("dns", "matched_scope"),
+    ("connect_attempt", "matched_scope"),
+    ("dns", "matched_scope"),
+    ("connect_attempt", "peer_mismatch"),
+    ("connect_attempt", "matched_scope"),
+    ("redirect", "origin_mismatch"),
+    ("connect_attempt", "resolution_required"),
+]
 _libc = ctypes.CDLL(None, use_errno=True)
 
 
@@ -58,7 +69,7 @@ class _RedirectHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _loopback_services():
+def _loopback_services(answers=(_OLD_ANSWER, _OLD_ANSWER, _NEW_ANSWER)):
     # Only the test harness opens these loopback sockets. Trace children are
     # forked after the harness closes its copies of the listeners.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns, HTTPServer(
@@ -72,7 +83,7 @@ def _loopback_services():
         pid = os.fork()
         if pid == 0:
             try:
-                for ip in (_OLD_ANSWER, _OLD_ANSWER, _NEW_ANSWER):
+                for ip in answers:
                     query, client = dns.recvfrom(512)
                     if query != _DNS_QUERY:
                         raise AssertionError("Unexpected fixture DNS question")
@@ -299,15 +310,7 @@ class RunnerConnectTraceTests(unittest.TestCase):
         self.assertEqual(len(records), len(first_events) + len(second_events))
         self.assertEqual(
             [(record["event"], record["reason"]) for record in first_events],
-            [
-                ("dns", "matched_scope"),
-                ("connect_attempt", "matched_scope"),
-                ("dns", "matched_scope"),
-                ("connect_attempt", "peer_mismatch"),
-                ("connect_attempt", "matched_scope"),
-                ("redirect", "origin_mismatch"),
-                ("connect_attempt", "resolution_required"),
-            ],
+            _DNS_CHANGE_CHAIN,
         )
         self.assertEqual([record["sequence"] for record in first_events], list(range(1, 8)))
         self.assertEqual(first_events[5]["destination"], {"scheme": "http", "host": "other.invalid", "port": http_port})
@@ -320,6 +323,88 @@ class RunnerConnectTraceTests(unittest.TestCase):
         self.assertTrue(all(record["outbound"] == "blocked" for record in records))
         self.assertTrue(all(record["syscall_error"] == "EPERM" for record in first_connects + second_connects))
         print("Loopback DNS changes, HTTP redirects and kernel denials were correlated by job ID")
+
+    def capture_job_chain(self, job_id, deny_run, ready, old_answer, new_answer):
+        from egress_audit import EgressReplay
+
+        with _loopback_services((old_answer, new_answer)) as (dns_address, http_port):
+            origin = f"http://fixture.invalid:{http_port}/start"
+            ready.wait()
+            request_id, returned_id = deny_run(job_id)
+            self.assertEqual(returned_id, job_id)
+            replay = EgressReplay(origin, job_id=UUID(hex=returned_id))
+            old_peer = (socket.AF_INET, old_answer, http_port)
+            new_peer = (socket.AF_INET, new_answer, http_port)
+            peers = (old_peer, old_peer, new_peer, new_peer)
+            connects = []
+
+            def on_denied(observation):
+                connects.append(replay.audit_blocked_test_connect(**observation))
+                if len(connects) == 1:
+                    # Both jobs must have a live tracee and an accepted DNS snapshot here.
+                    ready.wait()
+                    replay.dns(origin, _resolve(dns_address))
+                elif len(connects) == 3:
+                    replay.redirect(origin, _redirect_location(http_port))
+
+            with self.assertLogs("uvicorn.error", "INFO") as audit:
+                replay.dns(origin, _resolve(dns_address))
+                pid = self._capture(peers, on_denied)
+
+        records = [json.loads(record.getMessage()) for record in audit.records]
+        self.assertEqual([record["sequence"] for record in records], list(range(1, 8)))
+        self.assertEqual(
+            [(record["event"], record["reason"]) for record in records],
+            _DNS_CHANGE_CHAIN,
+        )
+        self.assertEqual(records[5]["destination"], {"scheme": "http", "host": "other.invalid", "port": http_port})
+        self.assertEqual([record for record in records if record["event"] == "connect_attempt"], connects)
+        self.assertEqual([record["dns_sequence"] for record in connects], [1, 3, 3, None])
+        self.assertEqual(
+            [(record["peer_ip"], record["peer_port"], record["pid"]) for record in connects],
+            [(ip, port, pid) for _, ip, port in peers],
+        )
+        self.assertTrue(all(record["syscall_error"] == "EPERM" for record in connects))
+        self.assertTrue(all(record["job_id"] == job_id and record["outbound"] == "blocked" for record in records))
+        return request_id, records
+
+
+def capture_concurrent_job_chains(job_ids, deny_run):
+    # Separate single-threaded workers can fork tracees while their jobs overlap.
+    context = multiprocessing.get_context("fork")
+    ready = context.Barrier(2, timeout=5)
+    workers = []
+
+    def capture(sender, job_id, answers):
+        with sender:
+            result = RunnerConnectTraceTests().capture_job_chain(job_id, deny_run, ready, *answers)
+            sender.send(result)
+
+    try:
+        answer_pairs = ((_OLD_ANSWER, _NEW_ANSWER), (_NEW_ANSWER, _OLD_ANSWER))
+        for job_id, answers in zip(job_ids, answer_pairs, strict=True):
+            receiver, sender = context.Pipe(duplex=False)
+            with sender:
+                worker = context.Process(target=capture, args=(sender, job_id, answers))
+                worker.start()
+            workers.append((worker, receiver))
+
+        chains = {}
+        for worker, receiver in workers:
+            if not receiver.poll(15):
+                raise TimeoutError("Timed out waiting for a concurrent Runner audit chain")
+            request_id, records = receiver.recv()
+            worker.join(timeout=2)
+            if worker.exitcode != 0 or request_id in chains:
+                raise AssertionError("Concurrent Runner audit worker failed or repeated a request ID")
+            chains[request_id] = records
+        return chains
+    finally:
+        for worker, receiver in workers:
+            receiver.close()
+            if worker.is_alive():
+                worker.kill()
+            worker.join()
 
 
 if __name__ == "__main__":
