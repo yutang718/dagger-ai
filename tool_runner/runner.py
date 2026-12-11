@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hmac
 import os
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 if __package__:
     from . import tools
@@ -35,6 +36,7 @@ def _auth(x_runner_token: str = Header(default="")):
 
 class RunIn(BaseModel):
     tool: str
+    job_id: str | None = Field(default=None, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
 
 
 @app.exception_handler(RequestValidationError)
@@ -59,5 +61,7 @@ def run(body: RunIn):
         raise HTTPException(400, "unknown tool")
     # A process may resolve, redirect, or open more destinations after launch.
     # Fail closed until the worker can enforce scope at connection time.
-    audit_run_denial(body.tool)
-    raise HTTPException(403, {"status": "policy_denied", "message": BLOCKED})
+    job_id = body.job_id or uuid4().hex
+    request_id = audit_run_denial(body.tool, job_id)
+    raise HTTPException(403, {"status": "policy_denied", "message": BLOCKED,
+                              "job_id": job_id, "request_id": request_id})

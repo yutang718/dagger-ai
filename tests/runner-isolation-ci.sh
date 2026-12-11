@@ -36,14 +36,18 @@ docker run -d --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --name "$run_id" --mount "$socket_mount" \
     -e "TOOL_RUNNER_TOKEN=$token" "$image" >/dev/null
 
-if ! docker run -i --rm --network none --read-only --cap-drop ALL \
+if ! receipts=$(docker run -i --rm --network none --read-only --cap-drop ALL \
     --mount "$socket_mount,readonly" -e "TOOL_RUNNER_TOKEN=$token" \
     --entrypoint python3 "$image" - <<'PYTHON'
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
 import socket
+import sys
+from threading import Barrier
 import time
+from uuid import UUID, uuid4
 
 
 class Control(http.client.HTTPConnection):
@@ -84,21 +88,68 @@ code, inventory = request("GET", "/tools", token=token)
 assert code == 200
 assert "testssl" in inventory["tools"]
 assert inventory["execution_blocked"] and not any(inventory["tools"].values())
-print("Unix socket authentication and inventory passed")
+print("Unix socket authentication and inventory passed", file=sys.stderr)
 
 job = {"tool": "testssl", "target": "https://fixture.invalid"}
 assert request("POST", "/run", job)[0] == 401
-code, body = request("POST", "/run", job, token=token)
-assert code == 403 and body["detail"]["status"] == "policy_denied"
-print("Authenticated /run returned 403 policy_denied")
+code, body = request("POST", "/run", dict(job, job_id="invalid-jobs-must-not-be-logged"), token=token)
+assert code == 422 and body == {"detail": "Invalid runner request"}
+
+
+def denied(payload):
+    code, body = request("POST", "/run", payload, token=token)
+    assert code == 403 and body["detail"]["status"] == "policy_denied"
+    detail = body["detail"]
+    assert UUID(hex=detail["job_id"]).hex == detail["job_id"]
+    assert UUID(hex=detail["request_id"]).hex == detail["request_id"]
+    return detail["request_id"], detail["job_id"]
+
+
+job_ids = [uuid4().hex for _ in range(7)]
+job_ids.append(job_ids[0])  # A retry must still have a distinct request ID.
+ready = Barrier(len(job_ids), timeout=5)
+
+
+def submit(job_id):
+    ready.wait()
+    request_id, returned_id = denied(dict(job, job_id=job_id))
+    assert returned_id == job_id
+    return request_id, returned_id
+
+
+with ThreadPoolExecutor(max_workers=len(job_ids)) as pool:
+    receipts = list(pool.map(submit, job_ids))
+legacy_request_id, legacy_job_id = denied(job)
+assert legacy_job_id not in job_ids
+receipts.append((legacy_request_id, legacy_job_id))
+assert len(dict(receipts)) == len(receipts)
+print("Authenticated /run returned 403 policy_denied", file=sys.stderr)
+print(json.dumps(dict(receipts)))
 PYTHON
+)
 then
     docker logs "$run_id"
     exit 1
 fi
 
-docker logs "$run_id" 2>&1 | grep '"event": "run_denied"' | grep -q '"outbound": "blocked"'
-echo "Runner emitted a structured denial audit"
+docker logs "$run_id" 2>&1 | python3 -c '
+import json
+import sys
+
+expected = json.loads(sys.argv[1])
+observed = {}
+for line in sys.stdin:
+    assert "invalid-jobs-must-not-be-logged" not in line
+    if "run_denied" not in line:
+        continue
+    record = json.loads(line[line.index("{"):])
+    assert record["source"] == "runner" and record["tool"] == "testssl"
+    assert record["outbound"] == "blocked" and record["reason"] == "execution_disabled"
+    assert record["request_id"] not in observed
+    observed[record["request_id"]] = record["job_id"]
+assert observed == expected, (observed, expected)
+print("Concurrent request and legacy 403 responses each matched one denial audit by request and job ID")
+' "$receipts"
 
 docker exec "$run_id" python3 -c '
 from pathlib import Path

@@ -23,12 +23,14 @@ def _write(record: dict) -> dict:
     return record
 
 
-def audit_run_denial(tool: str) -> None:
+def audit_run_denial(tool: str, job_id: str) -> str:
     # The handler supplies a registry key. Request URLs, options and headers stay out of the log.
+    request_id = uuid4().hex
     _write({
-        "event": "run_denied", "source": "runner", "request_id": uuid4().hex,
+        "event": "run_denied", "source": "runner", "job_id": job_id, "request_id": request_id,
         "tool": tool, "outbound": "blocked", "reason": "execution_disabled",
     })
+    return request_id
 
 
 def _ip(value: str) -> IpAddress:
