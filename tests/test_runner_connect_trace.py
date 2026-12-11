@@ -25,6 +25,9 @@ _ENTRY = 1
 _EXIT = 2
 
 _PEERS = ((socket.AF_INET, "192.0.2.10", 443), (socket.AF_INET6, "2001:db8::10", 8443))
+_OLD_PEER = (socket.AF_INET, "93.184.216.34", 443)
+_NEW_PEER = (socket.AF_INET6, "2606:4700::1111", 443)
+_ORIGIN = "https://fixture.invalid"
 _libc = ctypes.CDLL(None, use_errno=True)
 
 
@@ -40,7 +43,7 @@ def _ptrace(request, pid=0, address=0, data=0):
     return value
 
 
-def _child():
+def _child(peers):
     from isolation import deny_ip_egress
 
     deny_ip_egress()
@@ -52,7 +55,7 @@ def _child():
     # An AF_UNIX descriptor cannot carry either of the IP destinations. The
     # inherited guard rejects connect itself before dispatching to any socket.
     with socket.socket(socket.AF_UNIX) as inert:
-        for family, ip, port in _PEERS:
+        for family, ip, port in peers:
             packed = socket.inet_pton(family, ip)
             sockaddr = struct.pack("=H", family) + struct.pack("!H", port)
             sockaddr += packed + bytes(8) if family == socket.AF_INET else bytes(4) + packed + bytes(4)
@@ -81,7 +84,7 @@ def _read_peer(pid, address, size):
     return None
 
 
-def _observe(pid):
+def _observe(pid, on_denied):
     _, status = os.waitpid(pid, 0)
     if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGSTOP:
         raise AssertionError("The isolated trace child did not stop")
@@ -111,22 +114,24 @@ def _observe(pid):
             result = struct.unpack_from("=q", info, 24)[0]
             if result != -errno.EPERM:
                 raise AssertionError("A traced connect was not denied")
-            observations.append({"peer_ip": peer[0], "peer_port": peer[1], "pid": pid, "error": -result})
+            observation = {"peer_ip": peer[0], "peer_port": peer[1], "pid": pid, "error": -result}
+            observations.append(observation)
+            on_denied(observation)
             peer = None
 
 
 @unittest.skipUnless(sys.platform == "linux", "requires Linux ptrace and seccomp")
 class RunnerConnectTraceTests(unittest.TestCase):
-    def test_collect_denied_connects_from_isolated_child(self):
+    def setUp(self):
         # CI feeds this test through stdin inside the Runner fixture image.
         if not Path("/srv/isolation.py").is_file():
             self.skipTest("run using tests/runner-isolation-ci.sh")
-        from egress_audit import EgressReplay
 
+    def _capture(self, peers, on_denied):
         pid = os.fork()
         if pid == 0:
             try:
-                _child()
+                _child(peers)
             except BaseException as error:
                 os.write(2, (str(error) + "\n").encode())
                 os._exit(1)
@@ -138,7 +143,7 @@ class RunnerConnectTraceTests(unittest.TestCase):
         previous = signal.signal(signal.SIGALRM, timeout)
         signal.alarm(10)
         try:
-            observations = _observe(pid)
+            observations = _observe(pid, on_denied)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
@@ -151,11 +156,17 @@ class RunnerConnectTraceTests(unittest.TestCase):
                 os.waitpid(pid, 0)
 
         self.assertEqual([(item["peer_ip"], item["peer_port"]) for item in observations],
-                         [(ip, port) for _, ip, port in _PEERS])
-        replay = EgressReplay("https://fixture.invalid")
+                         [(ip, port) for _, ip, port in peers])
+        return pid
+
+    def test_collect_denied_connects_from_isolated_child(self):
+        from egress_audit import EgressReplay
+
+        replay = EgressReplay(_ORIGIN)
+        records = []
         with self.assertLogs("uvicorn.error", "INFO") as audit:
-            job = replay.dns("https://fixture.invalid", ("93.184.216.34",))
-            records = [replay.audit_blocked_test_connect(**item) for item in observations]
+            job = replay.dns(_ORIGIN, (_OLD_PEER[1],))
+            pid = self._capture(_PEERS, lambda item: records.append(replay.audit_blocked_test_connect(**item)))
         self.assertEqual([json.loads(record.getMessage()) for record in audit.records], [job, *records])
         for record in records:
             self.assertEqual(record["job_id"], job["job_id"])
@@ -166,6 +177,62 @@ class RunnerConnectTraceTests(unittest.TestCase):
             self.assertEqual(record["decision"], "out_of_scope")
             self.assertEqual(record["decision_basis"], "peer_only")
         print("Kernel-denied IPv4 and IPv6 attempts were audited with PID, peer and job ID")
+
+
+    def test_dns_changes_and_cross_origin_redirect_only_affect_their_own_job(self):
+        from egress_audit import EgressReplay
+
+        first = EgressReplay(_ORIGIN)
+        second = EgressReplay(_ORIGIN)
+        first_connects = []
+        second_connects = []
+
+        def on_first_denial(observation):
+            first_connects.append(first.audit_blocked_test_connect(**observation))
+            # Update simulated HTTP events while the tracee is stopped, before
+            # the next actual connect attempt.
+            if len(first_connects) == 1:
+                first.dns(_ORIGIN, (_NEW_PEER[1],))
+            elif len(first_connects) == 3:
+                first.redirect(_ORIGIN, "https://other.invalid/")
+
+        with self.assertLogs("uvicorn.error", "INFO") as audit:
+            first_id = first.dns(_ORIGIN, (_OLD_PEER[1],))["job_id"]
+            second_id = second.dns(_ORIGIN, (_OLD_PEER[1],))["job_id"]
+            first_pid = self._capture((_OLD_PEER, _OLD_PEER, _NEW_PEER, _NEW_PEER), on_first_denial)
+            second_pid = self._capture(
+                (_OLD_PEER, _NEW_PEER),
+                lambda item: second_connects.append(second.audit_blocked_test_connect(**item)),
+            )
+
+        records = [json.loads(record.getMessage()) for record in audit.records]
+        self.assertNotEqual(first_id, second_id)
+        self.assertNotEqual(first_pid, second_pid)
+        first_events = [record for record in records if record["job_id"] == first_id]
+        second_events = [record for record in records if record["job_id"] == second_id]
+        self.assertEqual(len(records), len(first_events) + len(second_events))
+        self.assertEqual(
+            [(record["event"], record["reason"]) for record in first_events],
+            [
+                ("dns", "matched_scope"),
+                ("connect_attempt", "matched_scope"),
+                ("dns", "matched_scope"),
+                ("connect_attempt", "peer_mismatch"),
+                ("connect_attempt", "matched_scope"),
+                ("redirect", "origin_mismatch"),
+                ("connect_attempt", "resolution_required"),
+            ],
+        )
+        self.assertEqual([record["sequence"] for record in first_events], list(range(1, 8)))
+        self.assertEqual([record["dns_sequence"] for record in first_connects], [1, 3, 3, None])
+        self.assertEqual([record["pid"] for record in first_connects], [first_pid] * 4)
+        self.assertEqual([record["sequence"] for record in second_events], [1, 2, 3])
+        self.assertEqual([record["reason"] for record in second_connects], ["matched_scope", "peer_mismatch"])
+        self.assertEqual([record["dns_sequence"] for record in second_connects], [1, 1])
+        self.assertEqual([record["pid"] for record in second_connects], [second_pid] * 2)
+        self.assertTrue(all(record["outbound"] == "blocked" for record in records))
+        self.assertTrue(all(record["syscall_error"] == "EPERM" for record in first_connects + second_connects))
+        print("DNS changes, cross-origin redirects and kernel denials were correlated by job ID")
 
 
 if __name__ == "__main__":

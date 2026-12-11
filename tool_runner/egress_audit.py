@@ -78,18 +78,24 @@ def _origin(url: str) -> _Origin:
     return _Origin(destination.scheme, str(ip_address(host)), port, address)
 
 
-class EgressReplay:
-    """Evaluate ordered synthetic events against one pre-approved HTTP(S) origin.
+@dataclass(frozen=True)
+class _Resolution:
+    sequence: int
+    addresses: frozenset[IpAddress]
 
-    Records are replay diagnostics. A peer address or process ID supplied here is
-    not a kernel observation or a credential that can be presented to the Runner.
+
+class EgressReplay:
+    """Audit ordered fixture events against one pre-approved HTTP(S) origin.
+
+    Replay data and kernel test observations have distinct source labels.
+    Neither can authorize Runner execution.
     """
 
     def __init__(self, approved_origin: str):
         self._scope = _origin(approved_origin)
         self._job_id = uuid4().hex
         self._sequence = 0
-        self._addresses: frozenset[IpAddress] = frozenset()
+        self._resolution: _Resolution | None = None
 
     def _record(self, event: str, reason: str, *, source: str = "replay", **fields) -> dict:
         self._sequence += 1
@@ -101,7 +107,7 @@ class EgressReplay:
         })
 
     def dns(self, requested_url: str, answers: tuple[str, ...] | list[str]) -> dict:
-        self._addresses = frozenset()
+        self._resolution = None
         try:
             destination = _origin(requested_url)
         except ValueError:
@@ -121,11 +127,12 @@ class EgressReplay:
             return self._record("dns", "non_public_answer", destination=observed, answer_count=len(addresses))
         if destination.literal is not None and addresses != {destination.literal}:
             return self._record("dns", "literal_mismatch", destination=observed)
-        self._addresses = addresses
-        return self._record("dns", "matched_scope", destination=observed, answer_count=len(addresses))
+        record = self._record("dns", "matched_scope", destination=observed, answer_count=len(addresses))
+        self._resolution = _Resolution(record["sequence"], addresses)
+        return record
 
     def redirect(self, current_url: str, location: str) -> dict:
-        self._addresses = frozenset()
+        self._resolution = None
         try:
             if _origin(current_url) != self._scope:
                 return self._record("redirect", "origin_mismatch")
@@ -136,16 +143,17 @@ class EgressReplay:
         reason = "matched_scope" if destination == self._scope else "origin_mismatch"
         return self._record("redirect", reason, destination=destination.audit_fields())
 
-    def _peer_reason(self, peer: IpAddress, port: int) -> str:
+    def _peer_decision(self, peer: IpAddress, port: int) -> tuple[str, int | None]:
         if port != self._scope.port:
-            return "origin_mismatch"
+            return "origin_mismatch", None
         if not _public(peer):
-            return "non_public_peer"
-        if peer == self._scope.literal or peer in self._addresses:
-            return "matched_scope"
-        if self._scope.literal is not None or self._addresses:
-            return "peer_mismatch"
-        return "resolution_required"
+            return "non_public_peer", None
+        if self._scope.literal is not None:
+            return ("matched_scope" if peer == self._scope.literal else "peer_mismatch"), None
+        if self._resolution is None:
+            return "resolution_required", None
+        reason = "matched_scope" if peer in self._resolution.addresses else "peer_mismatch"
+        return reason, self._resolution.sequence
 
     @staticmethod
     def _peer_fields(peer_ip: str, peer_port: int, pid: int) -> tuple[IpAddress, dict]:
@@ -161,15 +169,19 @@ class EgressReplay:
             peer, observed = self._peer_fields(peer_ip, peer_port, pid)
         except ValueError:
             return self._record("connect", "invalid_connection")
-        reason = self._peer_reason(peer, peer_port) if destination == self._scope else "origin_mismatch"
-        return self._record("connect", reason, destination=destination.audit_fields(), **observed)
+        if destination != self._scope:
+            return self._record("connect", "origin_mismatch", destination=destination.audit_fields(), **observed)
+        reason, dns_sequence = self._peer_decision(peer, peer_port)
+        return self._record("connect", reason, destination=destination.audit_fields(),
+                            dns_sequence=dns_sequence, **observed)
 
     def audit_blocked_test_connect(self, *, peer_ip: str, peer_port: int, pid: int, error: int) -> dict:
         """Correlate a rejected kernel syscall from the isolated test fixture."""
         if error != errno.EPERM:
             raise ValueError("expected a kernel denial")
         peer, observed = self._peer_fields(peer_ip, peer_port, pid)
+        reason, dns_sequence = self._peer_decision(peer, peer_port)
         return self._record(
-            "connect_attempt", self._peer_reason(peer, peer_port),
-            source="kernel_test", decision_basis="peer_only", syscall_error="EPERM", **observed,
+            "connect_attempt", reason, source="kernel_test", decision_basis="peer_only",
+            syscall_error="EPERM", dns_sequence=dns_sequence, **observed,
         )
