@@ -68,6 +68,8 @@ def deny_ip_egress():
         non_unix = _Argument(0, _SCMP_CMP_NE, socket.AF_UNIX, 0)
         deny(b"socket", non_unix)
         deny(b"socketpair", non_unix)
+        # The Runner accepts the control socket. It never initiates connections.
+        deny(b"connect")
         # Retain Docker's default profile and prevent asynchronous socket creation.
         for syscall in (b"io_uring_setup", b"io_uring_enter", b"io_uring_register", b"pidfd_getfd"):
             deny(syscall)

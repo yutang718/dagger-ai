@@ -10,7 +10,7 @@ RUN python3 -c 'import ctypes; ctypes.CDLL("libseccomp.so.2")'
 RUN python3 -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: \
     fastapi==0.135.3 pydantic==2.13.4 uvicorn==0.38.0
 WORKDIR /srv
-COPY tools.py runner.py isolation.py entrypoint.py ./
+COPY tools.py runner.py isolation.py entrypoint.py egress_audit.py ./
 RUN useradd -M -u 10001 runner && install -d -m 0700 -o runner /run/dagger-runner
 USER runner
 CMD ["python3", "entrypoint.py"]
@@ -18,6 +18,9 @@ DOCKERFILE
 
 docker run -i --rm --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint python3 "$image" - < tests/test_runner_isolation.py
+
+docker run -i --rm --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --entrypoint python3 "$image" - < tests/test_runner_connect_trace.py
 
 run_id="dagger-isolation-ci-$$"
 docker volume create "$run_id" >/dev/null
@@ -93,6 +96,9 @@ then
     docker logs "$run_id"
     exit 1
 fi
+
+docker logs "$run_id" 2>&1 | grep '"event": "run_denied"' | grep -q '"outbound": "blocked"'
+echo "Runner emitted a structured denial audit"
 
 docker exec "$run_id" python3 -c '
 from pathlib import Path

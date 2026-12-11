@@ -7,12 +7,14 @@ on:
       - '.github/workflows/runner-isolation.yml'
       - 'tool_runner/**'
       - 'tests/test_runner_isolation.py'
+      - 'tests/test_runner_connect_trace.py'
       - 'tests/runner-isolation-ci.sh'
   pull_request:
     paths:
       - '.github/workflows/runner-isolation.yml'
       - 'tool_runner/**'
       - 'tests/test_runner_isolation.py'
+      - 'tests/test_runner_connect_trace.py'
       - 'tests/runner-isolation-ci.sh'
 
 permissions:

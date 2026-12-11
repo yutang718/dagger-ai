@@ -11,8 +11,10 @@ from pydantic import BaseModel
 
 if __package__:
     from . import tools
+    from .egress_audit import audit_run_denial
 else:
     import tools
+    from egress_audit import audit_run_denial
 
 app = FastAPI(title="Dagger-AI tool-runner")
 TOKEN = os.getenv("TOOL_RUNNER_TOKEN", "")
@@ -57,4 +59,5 @@ def run(body: RunIn):
         raise HTTPException(400, "unknown tool")
     # A process may resolve, redirect, or open more destinations after launch.
     # Fail closed until the worker can enforce scope at connection time.
+    audit_run_denial(body.tool)
     raise HTTPException(403, {"status": "policy_denied", "message": BLOCKED})
