@@ -14,10 +14,12 @@ and runs inside the isolated tools container.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -27,6 +29,56 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlparse
 
 MAX_OUT = 8000
+
+
+def is_internal_host(host: str) -> bool:
+    """True if `host` (an IP or a name) is loopback / link-local / cloud-metadata
+    on ANY address it resolves to, across BOTH IPv4 and IPv6.
+
+    This backs the sidecar's one safety gate (see runner.py) and the redirect
+    guard below. Two properties matter:
+      * all address families are checked (an AAAA-only name pointing at ::1 must
+        not slip past an IPv4-only lookup), and IPv4-mapped IPv6 is unwrapped;
+      * resolution failure fails CLOSED (treated as internal) so an unresolvable
+        name can't be waved through.
+    Private RFC1918 ranges are intentionally NOT treated as internal — scanning
+    authorized internal targets is allowed; this gate only shields the host's own
+    loopback and metadata services.
+    """
+    def _bad(ip) -> bool:
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_link_local
+
+    try:
+        return _bad(ipaddress.ip_address(host))
+    except ValueError:
+        pass  # not a literal IP — resolve the name below
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError, ValueError):
+        return True  # fail closed: unresolvable → refuse
+    addrs = []
+    for info in infos:
+        try:
+            addrs.append(ipaddress.ip_address(info[4][0]))
+        except ValueError:
+            continue
+    if not addrs:
+        return True  # fail closed
+    return any(_bad(a) for a in addrs)
+
+
+class _NoInternalRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but refuse any hop onto a loopback/link-local/metadata
+    host. The runner's safety gate only validates the INITIAL target, so without
+    this a target could 302 the stdlib fetchers onto the sidecar's own metadata
+    service (169.254.169.254) or loopback. Returning None stops the chain and
+    hands back the 3xx response unfollowed instead of raising."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if is_internal_host(urlparse(newurl).hostname or ""):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _which(bin_):
@@ -72,7 +124,7 @@ def _cookie_args(tool, options):
             args += ["-H", ah]            # all accept repeatable -H
         elif tool == "arjun":
             # arjun --headers takes one block; combine with any cookie header.
-            block = ah if not c else "Cookie: " + c + "\\n" + ah
+            block = ah if not c else "Cookie: " + c + "\n" + ah  # real newline: arjun splits --headers on \n
             if c:
                 args = [a for a in args if a not in ("--headers", "Cookie: " + c)]
             args += ["--headers", block]
@@ -411,7 +463,13 @@ def dnsx(target, options=None, timeout=180):
         listfile = f.name
     cmd = ["dnsx", "-l", listfile, "-silent", "-nc", "-resp",
            "-a", "-aaaa", "-cname", "-ns", "-mx", "-txt"]
-    rc, out, ms, err = _run(cmd, timeout)
+    try:
+        rc, out, ms, err = _run(cmd, timeout)
+    finally:
+        try:
+            os.remove(listfile)
+        except OSError:
+            pass
     lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
     return _result("dnsx", cmd, rc, out, ms, [], lines[:200], error=err)
 
@@ -704,9 +762,15 @@ def gitsecrets(target, options=None, timeout=300):
     import tempfile, shutil as _sh, urllib.request
     base = target if "://" in target else "http://" + target
     giturl = base.rstrip("/") + "/.git/"
-    cmd = ["git-dumper", giturl, "<tmp>", "+ trufflehog"]
+    # Honest command string: the first thing that actually runs is a GET of
+    # .git/config to confirm exposure. The dump/scan path below reports the real
+    # git-dumper + scanner argv it executes (not a hand-written placeholder).
+    cmd = f"GET {giturl}config  (exposure probe)"
     try:
-        r = urllib.request.urlopen(urllib.request.Request(giturl + "config"), timeout=15)
+        # Safe opener: refuse a redirect onto loopback/metadata (gate saw only
+        # the initial target). NOTE: git-dumper itself still follows redirects.
+        _op = urllib.request.build_opener(_NoInternalRedirect)
+        r = _op.open(urllib.request.Request(giturl + "config"), timeout=15)
         cfg = r.read(200)
         if b"[core]" not in cfg and b"repositoryformatversion" not in cfg:
             return _result("gitsecrets", cmd, 0, "(.git not exposed)", 0, [], ["/.git not accessible"])
@@ -725,10 +789,14 @@ def gitsecrets(target, options=None, timeout=300):
                  "mitre": "T1213", "evidence": giturl,
                  "description": "A .git directory is web-accessible; source and history can be recovered.",
                  "remediation": "Block access to .git; don't deploy VCS metadata."}]
+    dumper_cmd = ["git-dumper", giturl, d]
+    run_cmds = [" ".join(dumper_cmd)]
     try:
-        _run(["git-dumper", giturl, d], min(timeout - 60, 180))
+        _run(dumper_cmd, min(timeout - 60, 180))
         if _which("trufflehog"):
-            rc, out, ms, err = _run(["trufflehog", "filesystem", d, "--json", "--no-update"], 120)
+            scan_cmd = ["trufflehog", "filesystem", d, "--json", "--no-update"]
+            run_cmds.append(" ".join(scan_cmd))
+            rc, out, ms, err = _run(scan_cmd, 120)
             for line in (out or "").splitlines():
                 try:
                     j = json.loads(line)
@@ -743,8 +811,10 @@ def gitsecrets(target, options=None, timeout=300):
                 except (ValueError, KeyError):
                     continue
         elif _which("gitleaks"):
-            rc, out, ms, err = _run(["gitleaks", "detect", "--source", d, "--no-banner",
-                                     "--report-format", "json", "--report-path", "/dev/stdout"], 120)
+            scan_cmd = ["gitleaks", "detect", "--source", d, "--no-banner",
+                        "--report-format", "json", "--report-path", "/dev/stdout"]
+            run_cmds.append(" ".join(scan_cmd))
+            rc, out, ms, err = _run(scan_cmd, 120)
             try:
                 for item in json.loads(out or "[]"):
                     findings.append({"title": f"Secret leaked in repo: {item.get('RuleID', 'secret')}",
@@ -754,7 +824,8 @@ def gitsecrets(target, options=None, timeout=300):
                                      "remediation": "Rotate the secret, purge it from git history, and block .git exposure."})
             except ValueError:
                 pass
-        return _result("gitsecrets", cmd, 0, out[:4000], 0, findings[:40], [f"dumped repo + scanned ({d})"])
+        return _result("gitsecrets", "; ".join(run_cmds), 0, out[:4000], 0,
+                       findings[:40], [f"dumped repo + scanned ({d})"])
     finally:
         _sh.rmtree(d, ignore_errors=True)
 
@@ -782,13 +853,17 @@ def _fetch(url, cookies, timeout=20, cap=800000, auth_header=""):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    # Custom opener: honour the TLS context AND refuse redirects onto internal
+    # hosts (the safety gate only saw the initial URL).
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx), _NoInternalRedirect)
     req = urllib.request.Request(url, headers={"User-Agent": "Dagger-AI/jsdisc"})
     if cookies:
         req.add_header("Cookie", cookies)
     if auth_header:
         req.add_header("Authorization", auth_header)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+        with opener.open(req, timeout=timeout) as r:
             return r.read(cap).decode("utf-8", "replace")
     except Exception:
         return ""
@@ -953,11 +1028,19 @@ def searchsploit(target, options=None, timeout=150):
                        "(no service/version terms derived from recon — nothing to search)", 0,
                        [], ["no search terms available"])
     findings, obs, seen, cmds = [], [], set(), []
-    per = max(15, timeout // max(1, len(terms)))
+    # Per-term cap derived from the overall budget, plus an elapsed-time guard so
+    # the sum of per-term runs never overruns `timeout` (searchsploit is offline
+    # and fast; a floor of 5s is plenty and keeps worst-case within budget).
+    deadline = time.time() + timeout
+    per = max(5, timeout // max(1, len(terms)))
     for term in terms:
+        remaining = deadline - time.time()
+        if remaining <= 1:
+            obs.append("time budget exhausted — remaining terms skipped")
+            break
         cmd = ["searchsploit", "--json", "--disable-colour", term]
         cmds.append(" ".join(cmd))
-        rc, out, ms, err = _run(cmd, per)
+        rc, out, ms, err = _run(cmd, min(per, int(remaining)))
         try:
             data = json.loads(out or "{}")
         except ValueError:

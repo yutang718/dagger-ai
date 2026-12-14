@@ -13,10 +13,8 @@ Safety gate:
 """
 from __future__ import annotations
 
-import ipaddress
 import os
 import shutil
-import socket
 import subprocess
 import threading
 from urllib.parse import urlparse
@@ -64,14 +62,10 @@ def _host(target: str) -> str:
 
 
 def _is_internal(host: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        try:
-            ip = ipaddress.ip_address(socket.gethostbyname(host))
-        except (socket.gaierror, ValueError):
-            return False
-    return ip.is_link_local or ip.is_loopback or (ip.version == 4 and str(ip).startswith("169.254"))
+    # Shared implementation (tools.is_internal_host): checks every resolved
+    # address across IPv4 and IPv6 and fails closed on resolution failure, so an
+    # IPv6-only or unresolvable name can't slip past this gate.
+    return tools.is_internal_host(host)
 
 
 @app.get("/health")
@@ -103,5 +97,9 @@ def run(body: RunIn, x_runner_token: str = Header(default="")):
 
 
 def _auth(token: str):
-    if TOKEN and token != TOKEN:
+    # Fail closed: an unset/empty TOOL_RUNNER_TOKEN means the offensive runner is
+    # misconfigured, so refuse every request rather than accepting all of them.
+    if not TOKEN:
+        raise HTTPException(503, "runner token not configured (set TOOL_RUNNER_TOKEN)")
+    if token != TOKEN:
         raise HTTPException(401, "bad runner token")
