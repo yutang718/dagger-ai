@@ -13,8 +13,11 @@ FROM kalilinux/kali-rolling AS gobuild
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/root/go/bin:${PATH}"
 
+# `libpcap-dev` + `gcc` are build-time deps for naabu: it is a CGO tool that
+# links libpcap, so `go install naabu` needs the pcap headers and a C compiler
+# to compile and link. (The runtime stage only needs the `libpcap0.8` lib.)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        golang-go git ca-certificates curl \
+        golang-go gcc libpcap-dev git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # ProjectDiscovery httpx/nuclei/subfinder/dnsx/katana/naabu/tlsx, dalfox, gau,
@@ -40,8 +43,12 @@ RUN for pkg in \
 # refreshes them in the background on startup). Stage the compiled binaries and
 # the templates/config into one fixed dir the runtime image copies from.
 RUN /root/go/bin/nuclei -update-templates -silent || true ; \
-    mkdir -p /stage/bin /stage/home/.config ; \
+    mkdir -p /stage/bin /stage/home/.config /stage/home/.local/share ; \
     cp -a /root/go/bin/. /stage/bin/ 2>/dev/null || true ; \
+    # nuclei v3 stores templates under ~/.local/share/nuclei-templates; older
+    # builds used ~/nuclei-templates. Copy whichever exists so the runtime image
+    # actually ships the templates (not just relies on the startup refresh).
+    (cp -a /root/.local/share/nuclei-templates /stage/home/.local/share/nuclei-templates 2>/dev/null || true) ; \
     (cp -a /root/nuclei-templates /stage/home/nuclei-templates 2>/dev/null || true) ; \
     (cp -a /root/.config/nuclei  /stage/home/.config/nuclei   2>/dev/null || true)
 
