@@ -1,22 +1,20 @@
-# Dagger-AI tool-runner — bundles best-of-breed pentest tools on Kali.
-# Heavy first build (Kali base + Go tool builds + nuclei templates). Lab/authorized use only.
-FROM kalilinux/kali-rolling
+# Dagger-AI tool-runner — best-of-breed pentest tools on Kali. Lab/authorized use only.
+#
+# Multi-stage build: the ProjectDiscovery / Go tools are COMPILED in a throwaway
+# builder stage, and the final image keeps only the compiled binaries plus the
+# nuclei templates. The Go toolchain and its multi-GB build/module cache — which
+# previously ballooned the image to ~16 GB — never reach the runtime image.
+
+# ---------------------------------------------------------------- stage 1: build
+# Compile the Go tools here. Everything in this stage (golang-go, the module
+# cache under /root/go/pkg, the build cache) is discarded; only /stage survives.
+FROM kalilinux/kali-rolling AS gobuild
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PATH="/root/go/bin:${PATH}" \
-    PYTHONUNBUFFERED=1
+    PATH="/root/go/bin:${PATH}"
 
-# Core toolchain from Kali repos + Go to build ProjectDiscovery tools.
-# The small runner API (FastAPI + uvicorn + pydantic) is installed from Kali's
-# own apt packages, which match the base image's Python. This avoids pip
-# compiling pydantic-core from Rust source — Kali's Python has no prebuilt
-# wheel for it, and the from-source build fails to link in this image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        nmap sqlmap whatweb ffuf seclists dnsutils theharvester \
-        nikto sslscan wafw00f commix arjun testssl.sh wpscan zaproxy \
-        hydra exploitdb libpcap-dev \
-        golang-go git ca-certificates curl python3-pip \
-        python3 python3-fastapi python3-uvicorn python3-pydantic \
+        golang-go git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # ProjectDiscovery httpx/nuclei/subfinder/dnsx/katana/naabu/tlsx, dalfox, gau,
@@ -36,12 +34,45 @@ RUN for pkg in \
         github.com/trufflesecurity/trufflehog/v3@latest ; do \
         (go install "$pkg" || go install "$pkg" || go install "$pkg") \
             || echo "WARN: could not install $pkg" ; \
-    done ; \
-    (/root/go/bin/nuclei -update-templates || true)
+    done
+
+# Pull the nuclei templates now so the first scan has them (the runner also
+# refreshes them in the background on startup). Stage the compiled binaries and
+# the templates/config into one fixed dir the runtime image copies from.
+RUN /root/go/bin/nuclei -update-templates -silent || true ; \
+    mkdir -p /stage/bin /stage/home/.config ; \
+    cp -a /root/go/bin/. /stage/bin/ 2>/dev/null || true ; \
+    (cp -a /root/nuclei-templates /stage/home/nuclei-templates 2>/dev/null || true) ; \
+    (cp -a /root/.config/nuclei  /stage/home/.config/nuclei   2>/dev/null || true)
+
+# ---------------------------------------------------------------- stage 2: runtime
+FROM kalilinux/kali-rolling
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PATH="/usr/local/bin:${PATH}" \
+    PYTHONUNBUFFERED=1
+
+# Runtime pentest tools from Kali repos — NO Go toolchain. `libpcap0.8` is the
+# runtime library naabu needs (not the -dev headers). The small runner API
+# (FastAPI + uvicorn + pydantic) is installed from Kali's own apt packages,
+# which match the base image's Python and avoid compiling pydantic-core from
+# Rust source (Kali's Python has no prebuilt wheel for it).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        nmap sqlmap whatweb ffuf seclists dnsutils theharvester \
+        nikto sslscan wafw00f commix arjun testssl.sh wpscan zaproxy \
+        hydra exploitdb libpcap0.8 \
+        git ca-certificates curl python3-pip \
+        python3 python3-fastapi python3-uvicorn python3-pydantic \
+    && rm -rf /var/lib/apt/lists/*
 
 # git-dumper recovers an exposed .git directory (pure-python; tolerate failure).
 RUN pip3 install --no-cache-dir --break-system-packages git-dumper \
     || echo "WARN: git-dumper not installed"
+
+# Compiled Go tools (onto PATH) + nuclei templates, from the builder stage —
+# without any of the Go build/module cache that produced them.
+COPY --from=gobuild /stage/bin/ /usr/local/bin/
+COPY --from=gobuild /stage/home/ /root/
 
 WORKDIR /srv
 COPY tools.py runner.py ./
