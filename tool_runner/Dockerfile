@@ -39,18 +39,19 @@ RUN for pkg in \
             || echo "WARN: could not install $pkg" ; \
     done
 
-# Pull the nuclei templates now so the first scan has them (the runner also
-# refreshes them in the background on startup). Stage the compiled binaries and
-# the templates/config into one fixed dir the runtime image copies from.
-RUN /root/go/bin/nuclei -update-templates -silent || true ; \
-    mkdir -p /stage/bin /stage/home/.config /stage/home/.local/share ; \
+# Bake the nuclei templates via a shallow git clone into nuclei's default
+# templates dir (~/nuclei-templates for this nuclei version). We deliberately do
+# NOT use `nuclei -update-templates`: its HTTP client times out while reading the
+# large release-zip body on slow/CI networks ("context deadline exceeded ...
+# reading body") and then silently leaves an EMPTY templates dir. A git clone is
+# reliable and resumable. The shallow .git is kept (small) so the runner can
+# `git pull` to refresh templates at runtime without a rebuild.
+RUN git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git \
+        /root/nuclei-templates \
+        || echo "WARN: nuclei-templates clone failed" ; \
+    mkdir -p /stage/bin /stage/home ; \
     cp -a /root/go/bin/. /stage/bin/ 2>/dev/null || true ; \
-    # nuclei v3 stores templates under ~/.local/share/nuclei-templates; older
-    # builds used ~/nuclei-templates. Copy whichever exists so the runtime image
-    # actually ships the templates (not just relies on the startup refresh).
-    (cp -a /root/.local/share/nuclei-templates /stage/home/.local/share/nuclei-templates 2>/dev/null || true) ; \
-    (cp -a /root/nuclei-templates /stage/home/nuclei-templates 2>/dev/null || true) ; \
-    (cp -a /root/.config/nuclei  /stage/home/.config/nuclei   2>/dev/null || true)
+    (cp -a /root/nuclei-templates /stage/home/nuclei-templates 2>/dev/null || true)
 
 # ---------------------------------------------------------------- stage 2: runtime
 FROM kalilinux/kali-rolling

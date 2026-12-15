@@ -255,7 +255,11 @@ def nuclei(target, options=None, timeout=600):
     sev = (options or {}).get("severity", "low,medium,high,critical")
     tfile = _targets_file(options)
     src = ["-l", tfile] if tfile else ["-u", target]
-    cmd = ["nuclei"] + src + ["-jsonl", "-silent", "-no-color", "-severity", sev] + _cookie_args("nuclei", options)
+    # -duc (disable update check): templates are baked into the image and
+    # refreshed by the runner's startup git-pull, so the per-scan update check —
+    # whose HTTP body read times out on slow networks — must not run here.
+    cmd = ["nuclei"] + src + ["-jsonl", "-silent", "-no-color", "-duc",
+                              "-severity", sev] + _cookie_args("nuclei", options)
     try:
         rc, out, ms, err = _run(cmd, timeout)
     finally:

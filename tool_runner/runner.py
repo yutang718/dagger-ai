@@ -28,18 +28,29 @@ app = FastAPI(title="Dagger-AI tool-runner")
 TOKEN = os.getenv("TOOL_RUNNER_TOKEN", "")
 
 
+NUCLEI_TEMPLATES_DIR = os.path.expanduser("~/nuclei-templates")
+
+
 @app.on_event("startup")
 def _refresh_nuclei_templates():
-    """Pull the latest nuclei templates in the background on every start, so
-    recent CVEs (e.g. new PHP CVEs) are detectable without rebuilding the image.
-    Non-blocking: the API is available immediately while templates update."""
-    if not shutil.which("nuclei"):
-        return
+    """Refresh the nuclei templates in the background on every start, so recent
+    CVEs (e.g. new PHP CVEs) are detectable without rebuilding the image.
+    Non-blocking: the API is available immediately while templates update.
 
+    Templates are baked in as a shallow git clone (see Dockerfile), so refresh
+    with `git pull`, which is reliable. `nuclei -update-templates` is avoided: its
+    HTTP client times out reading the large release-zip body on slow networks and
+    silently leaves an empty dir. Fall back to the nuclei updater only if the
+    baked clone is somehow missing its .git."""
     def _run():
         try:
-            subprocess.run(["nuclei", "-update-templates", "-silent"],
-                           timeout=600, capture_output=True)
+            if os.path.isdir(os.path.join(NUCLEI_TEMPLATES_DIR, ".git")):
+                subprocess.run(
+                    ["git", "-C", NUCLEI_TEMPLATES_DIR, "pull", "--ff-only", "--depth", "1"],
+                    timeout=600, capture_output=True)
+            elif shutil.which("nuclei"):
+                subprocess.run(["nuclei", "-update-templates", "-silent"],
+                               timeout=600, capture_output=True)
         except Exception:
             pass
 
