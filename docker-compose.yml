@@ -27,9 +27,9 @@ services:
     networks:
       - dagger-net     # host access + reaching your authorized external targets
       - dagger-lab     # reach the isolated bundled demo targets
-    depends_on:
-      - vulnerable-target
-      - vulnerable-webapp
+    # No depends_on the demo targets: the console runs fine without them and
+    # reaches them by hostname only when the `demo` profile is up. This keeps
+    # the default `up` to just console + tool-runner (two containers).
 
   # AI pentest tool-runner: best-of-breed tools (nmap/nuclei/httpx/ffuf/whatweb/
   # sqlmap) on Kali, driven by the operator. Needs internet (templates + your
@@ -57,6 +57,7 @@ services:
     image: dagger-ai-vulnerable-target:1.0
     container_name: dagger-vulnerable-target
     restart: unless-stopped
+    profiles: ["demo"]   # optional bundled target; start with `--profile demo`
     networks:
       - dagger-lab
     # Hardening: this box is meant to be exploited, so keep it powerless.
@@ -75,6 +76,7 @@ services:
     image: dagger-ai-vulnerable-webapp:1.0
     container_name: dagger-vulnerable-webapp
     restart: unless-stopped
+    profiles: ["demo"]   # optional bundled target; start with `--profile demo`
     networks:
       - dagger-lab
     security_opt:

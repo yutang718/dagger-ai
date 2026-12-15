@@ -65,13 +65,24 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # (FastAPI + uvicorn + pydantic) is installed from Kali's own apt packages,
 # which match the base image's Python and avoid compiling pydantic-core from
 # Rust source (Kali's Python has no prebuilt wheel for it).
+# The slimming (seclists + doc/locale) MUST run in the SAME layer as the apt
+# install: a `rm` in a later layer only adds a whiteout and does not reclaim the
+# bytes the install layer already wrote, so it would not shrink the image.
+# seclists ships ~1.9GB of wordlists but the ffuf wrapper only needs
+# Discovery/Web-Content (its default common.txt lives there) — keep that one dir
+# and drop the rest. docs/locale have no runtime use. A caller wanting another
+# wordlist passes it via the `wordlist` option.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         nmap sqlmap whatweb ffuf seclists dnsutils theharvester \
         nikto sslscan wafw00f commix arjun testssl.sh wpscan zaproxy \
         hydra exploitdb libpcap0.8 \
         git ca-certificates curl python3-pip \
         python3 python3-fastapi python3-uvicorn python3-pydantic \
-    && rm -rf /var/lib/apt/lists/*
+    && find /usr/share/seclists -mindepth 1 -maxdepth 1 ! -name Discovery \
+        -exec rm -rf {} + \
+    && find /usr/share/seclists/Discovery -mindepth 1 -maxdepth 1 ! -name Web-Content \
+        -exec rm -rf {} + \
+    && rm -rf /usr/share/doc/* /usr/share/locale/* /var/lib/apt/lists/*
 
 # git-dumper recovers an exposed .git directory (pure-python; tolerate failure).
 RUN pip3 install --no-cache-dir --break-system-packages git-dumper \
