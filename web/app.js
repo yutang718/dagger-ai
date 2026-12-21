@@ -1289,15 +1289,18 @@ async function viewSettings(){
     <div class="grid2">
       <div class="panel"><h3>${t("settings.llmTitle")}</h3>
         <label>${t("settings.provider")}</label>
-        <select id="s-prov">${prov("offline")}${prov("openai")}${prov("azure")}${prov("anthropic")}</select>
+        <select id="s-prov">${prov("offline")}${prov("openai")}${prov("deepseek")}${prov("azure")}${prov("anthropic")}</select>
         <div id="s-azure-note" class="note" style="margin:10px 0 0;display:none">${t("settings.azureHint")}</div>
+        <div id="s-deepseek-note" class="note" style="margin:10px 0 0;display:none">${t("settings.deepseekHint")}</div>
         <div id="s-online">
-          <label>${t("settings.baseUrl")}</label>
-          <input id="s-base" value="${esc(cfg.base_url||"")}" placeholder="https://api.openai.com/v1">
-          <div class="no" style="font-size:11px;margin-top:3px">${t("settings.baseUrlHint")}</div>
-          <label>${t("settings.model")}</label>
-          <input id="s-model" value="${esc(cfg.model||"")}" placeholder="gpt-4o-mini">
-          <div class="no" style="font-size:11px;margin-top:3px">${t("settings.modelHint")}</div>
+          <div id="s-urlmodel">
+            <label>${t("settings.baseUrl")}</label>
+            <input id="s-base" value="${esc(cfg.base_url||"")}" placeholder="https://api.openai.com/v1">
+            <div class="no" style="font-size:11px;margin-top:3px">${t("settings.baseUrlHint")}</div>
+            <label>${t("settings.model")}</label>
+            <input id="s-model" value="${esc(cfg.model||"")}" placeholder="gpt-4o-mini">
+            <div class="no" style="font-size:11px;margin-top:3px">${t("settings.modelHint")}</div>
+          </div>
           <div id="s-apiver-wrap" style="display:none">
             <label>${t("settings.apiVersion")}</label>
             <input id="s-apiver" value="${esc(cfg.api_version||"")}" placeholder="2024-10-21">
@@ -1320,16 +1323,23 @@ async function viewSettings(){
   const statusEl=$("#s-status");
   const paintStatus = online => { statusEl.innerHTML =
     (online?`<span class="ok">● </span>${t("settings.online")}`:`<span class="no">○ </span>${t("settings.offlineMode")}`); };
-  const syncProv=()=>{ const v=$("#s-prov").value, off=v==="offline";
+  const syncProv=()=>{ const v=$("#s-prov").value, off=v==="offline", ds=v==="deepseek";
     $("#s-online").style.display=off?"none":"block";
     $("#s-azure-note").style.display=v==="azure"?"block":"none";
     $("#s-apiver-wrap").style.display=v==="azure"?"block":"none";
-    paintStatus(!off && (cfg.has_api_key||$("#s-base").value)); };
+    $("#s-deepseek-note").style.display=ds?"block":"none";
+    // DeepSeek has a preset base URL + model — the operator only supplies a token.
+    $("#s-urlmodel").style.display=ds?"none":"block";
+    paintStatus(!off && (ds ? cfg.has_api_key : (cfg.has_api_key||$("#s-base").value))); };
   $("#s-prov").onchange=syncProv; syncProv();
   $("#s-save").onclick=async()=>{
-    const body={provider:$("#s-prov").value, base_url:$("#s-base")?$("#s-base").value:"",
-      model:$("#s-model")?$("#s-model").value:"",
-      api_version:$("#s-apiver")?$("#s-apiver").value:""};
+    const v=$("#s-prov").value, ds=v==="deepseek";
+    // For DeepSeek, force base_url/model blank so the server fills the preset —
+    // don't carry over a hidden field left from a previously selected provider.
+    const body={provider:v,
+      base_url: ds?"":($("#s-base")?$("#s-base").value:""),
+      model: ds?"":($("#s-model")?$("#s-model").value:""),
+      api_version: ds?"":($("#s-apiver")?$("#s-apiver").value:"")};
     const k=$("#s-key")?$("#s-key").value:""; if(k) body.api_key=k;
     try{ const res=await api("/settings/llm",{method:"PUT",body:JSON.stringify(body)});
       S.meta.llm=res; refreshAttackerPill(); paintStatus(res.online);

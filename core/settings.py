@@ -19,7 +19,7 @@ from .db import SessionLocal
 from .models import Setting
 
 LLM_KEY = "llm"
-_ALLOWED_PROVIDERS = ("offline", "openai", "anthropic", "azure")
+_ALLOWED_PROVIDERS = ("offline", "openai", "anthropic", "azure", "deepseek")
 
 
 def _get(key: str) -> dict[str, Any]:
@@ -65,7 +65,7 @@ def llm_config_public() -> dict[str, Any]:
     cfg = llm_config()
     key = cfg.pop("api_key", "")
     cfg["has_api_key"] = bool(key)
-    cfg["online"] = cfg["provider"] in ("openai", "anthropic", "azure") and bool(key or cfg["base_url"])
+    cfg["online"] = config.provider_online(cfg["provider"], key, cfg["base_url"])
     return cfg
 
 

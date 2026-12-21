@@ -164,7 +164,7 @@ def meta(_: str = auth.auth_dep):
 
 # ----------------------------------------------------------------- settings
 class LLMSettingsIn(BaseModel):
-    provider: str = "offline"       # offline | openai | azure | anthropic
+    provider: str = "offline"       # offline | openai | azure | anthropic | deepseek
     base_url: str = ""
     model: str = ""
     api_key: str | None = None      # None keeps the stored key; "" clears it

@@ -90,7 +90,11 @@ class LLMClient:
         self.provider = provider
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self.model = model
+        # Preset providers (e.g. deepseek) fill a default model when the operator
+        # left it blank, so the console only needs the token. base_url is resolved
+        # lazily in _openai so the online check still keys off what was configured.
+        _preset = config.PROVIDER_PRESETS.get(provider, {})
+        self.model = model or _preset.get("model", "")
         self.api_version = (api_version or "").strip()  # Azure only
         self.last_error = ""   # populated on a failed complete() for diagnostics
         # Newer OpenAI/Azure models (gpt-5, o-series) reject `max_tokens` and/or a
@@ -126,7 +130,7 @@ class LLMClient:
 
     @property
     def online(self) -> bool:
-        return self.provider in ("openai", "anthropic", "azure") and bool(self.api_key or self.base_url)
+        return config.provider_online(self.provider, self.api_key, self.base_url)
 
     def complete(self, system: str, user: str, temperature: float = CREATIVE_TEMP,
                  max_tokens: int = 1024) -> str:
@@ -192,12 +196,14 @@ class LLMClient:
         return ""
 
     def _openai(self, system: str, user: str, temperature: float, max_tokens: int = 1024) -> str:
-        base = self.base_url or "https://api.openai.com/v1"
+        preset = config.PROVIDER_PRESETS.get(self.provider, {})
+        base = self.base_url or preset.get("base_url") or "https://api.openai.com/v1"
+        model = self.model or preset.get("model") or "gpt-4o-mini"
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return self._chat_completion(f"{base}/chat/completions", headers, system, user,
-                                     temperature, max_tokens, model=self.model or "gpt-4o-mini")
+                                     temperature, max_tokens, model=model)
 
     # Azure OpenAI uses api-key auth, the deployment in the URL path, and a
     # required api-version. `base_url` is the resource endpoint

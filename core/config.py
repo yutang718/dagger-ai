@@ -39,7 +39,7 @@ ADMIN_PASSWORD = _env("DAGGER_ADMIN_PASSWORD", default="Admin@12345")
 # *judge* whether a target's response constitutes a successful attack.
 # Any OpenAI-compatible endpoint works (OpenAI, vLLM, Ollama, LM Studio...),
 # or Anthropic. Leave unset to use the deterministic offline engine.
-ATTACKER_PROVIDER = _env("DAGGER_ATTACKER_PROVIDER", default="offline")  # offline|openai|anthropic
+ATTACKER_PROVIDER = _env("DAGGER_ATTACKER_PROVIDER", default="offline")  # offline|openai|anthropic|azure|deepseek
 ATTACKER_BASE_URL = _env("DAGGER_ATTACKER_BASE_URL", default="")
 ATTACKER_API_KEY = _env("DAGGER_ATTACKER_API_KEY", default="")
 ATTACKER_MODEL = _env("DAGGER_ATTACKER_MODEL", default="")
@@ -54,6 +54,30 @@ JUDGE_BASE_URL = _env("DAGGER_JUDGE_BASE_URL", default="")
 JUDGE_API_KEY = _env("DAGGER_JUDGE_API_KEY", default="")
 JUDGE_MODEL = _env("DAGGER_JUDGE_MODEL", default="")
 JUDGE_API_VERSION = _env("DAGGER_JUDGE_API_VERSION", default="")
+
+# OpenAI-compatible provider presets selectable from the console: pick the
+# provider and supply only the API token — base_url and model are prefilled.
+# "deepseek" is DeepSeek's cyber-security model served through FreeBuf's
+# OpenAI-compatible gateway; it speaks the standard /chat/completions API, so it
+# rides the openai client path with these defaults filled in when left blank.
+PROVIDER_PRESETS = {
+    "deepseek": {
+        "base_url": "https://tapi.freebuf.com/o-org_d30d8258/v1",
+        "model": "deepseek-flash-cyber",
+    },
+}
+
+# Providers that talk to a remote endpoint (as opposed to the offline engine).
+ONLINE_PROVIDERS = ("openai", "anthropic", "azure", "deepseek")
+
+
+def provider_online(provider: str, api_key: str, base_url: str) -> bool:
+    """Whether a provider config reaches a remote endpoint. DeepSeek's hosted
+    gateway always needs the token; the generic OpenAI-compatible path also
+    accepts a bare base_url (a local vLLM/Ollama needs no key)."""
+    if provider == "deepseek":
+        return bool(api_key)
+    return provider in ONLINE_PROVIDERS and bool(api_key or base_url)
 
 # --- safety / authorization gate ----------------------------------------
 # Dagger-AI only attacks systems the operator is authorized to test.
