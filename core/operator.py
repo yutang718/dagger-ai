@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -52,6 +53,11 @@ MODULES = {
     "web_probes":          ("exploit",     "__builtin__"),
 }
 PHASE_ORDER = ["recon", "fingerprint", "discovery", "vuln", "exploit"]
+
+# A long engagement can outlive the authenticated session. When a re-login
+# closure is supplied, re-verify the session at most this often (seconds) and
+# re-authenticate if it has expired, so later-phase scans stay behind the login.
+_REAUTH_INTERVAL = 180
 
 MODULE_META = {
     "recon_nmap": ("Nmap port & service recon", "nmap"),
@@ -236,7 +242,8 @@ def _select_for_target(chosen, host):
 
 
 def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMClient | None = None,
-                   on_attempt=None, cancelled=None, lang="en", cookies="", authz="", prior_profile=""):
+                   on_attempt=None, cancelled=None, lang="en", cookies="", authz="", prior_profile="",
+                   relogin=None, verify_url=""):
     """Dispatch: an LLM-driven closed loop when an attacker LLM is online
     (plan → choose next action from results → execute → validate → re-plan →
     summarise), else the deterministic default playbook.
@@ -249,11 +256,14 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
     client = client or LLMClient.attacker()
     url, host = _url_and_host(endpoint)
     ck = tools_client.cookie_header(cookies)
+    verify_url = verify_url or url
     if client.online:
         return _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
-                                   on_attempt, cancelled, lang, ck, authz, prior_profile)
+                                   on_attempt, cancelled, lang, ck, authz, prior_profile,
+                                   relogin, verify_url)
     return _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
-                                on_attempt, cancelled, lang, ck, authz, prior_profile)
+                                on_attempt, cancelled, lang, ck, authz, prior_profile,
+                                relogin, verify_url)
 
 
 def _emit(attempts, a, on_attempt):
@@ -266,10 +276,47 @@ def _emit(attempts, a, on_attempt):
     return a
 
 
+def _reauth_if_expired(relogin, verify_url, cookies, authz, allow_internal, host):
+    """Verify the current session; if it has expired, re-authenticate.
+
+    Returns (cookies, authz, AttemptRec|None): the (possibly refreshed)
+    credentials and a visible record when a re-login was attempted. The session
+    is only replaced on a verified re-login, so a failed re-auth keeps the old
+    credentials (and records the failure) rather than wiping the session."""
+    from . import login
+    v = login.verify_session(verify_url, cookies, authz, allow_internal)
+    if v.get("ok"):
+        return cookies, authz, None
+    s = relogin() or {}
+    newck = tools_client.cookie_header(s.get("cookies") or "")
+    newaz = s.get("authz") or ""
+    if s.get("ok") and (newck or newaz):
+        rec = AttemptRec("auth-reauth", f"Re-authenticate expired session for {host}",
+                         [StepRec("login", "session expired mid-engagement",
+                                  s.get("diag", ""), "auto re-login")], True, 1.0, phase="plan")
+        return (newck or cookies), (newaz or authz), rec
+    rec = AttemptRec("auth-reauth", f"Session expired for {host} — re-login failed",
+                     [StepRec("login", "session expired mid-engagement",
+                              s.get("diag", "") or v.get("diag", ""), "auto re-login")],
+                     False, 0.0, phase="plan")
+    return cookies, authz, rec
+
+
 def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
                          on_attempt=None, cancelled=None, lang="en", cookies="", authz="",
-                         prior_profile=""):
+                         prior_profile="", relogin=None, verify_url=""):
     attempts: list[AttemptRec] = []
+    # Keep the authenticated session fresh across a long run (see _REAUTH_INTERVAL).
+    _last_auth = [time.time()]
+    def _refresh():
+        nonlocal cookies, authz
+        if not relogin or time.time() - _last_auth[0] < _REAUTH_INTERVAL:
+            return
+        _last_auth[0] = time.time()
+        cookies, authz, rec = _reauth_if_expired(relogin, verify_url, cookies, authz,
+                                                 allow_internal, host)
+        if rec is not None:
+            _emit(attempts, rec, on_attempt)
 
     # ---- AI plan (or deterministic note) ----
     chosen = [m for m in MODULES if m in selected] or list(MODULES)
@@ -286,6 +333,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
     for mod in ordered:
         if budget <= 0 or (cancelled and cancelled()):
             break
+        _refresh()
         phase, tool = MODULES[mod]
         budget -= 1
         if tool == "__builtin__":
@@ -879,8 +927,19 @@ def _available_modules(host):
 
 def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                         on_attempt=None, cancelled=None, lang="en", cookies="", authz="",
-                        prior_profile=""):
+                        prior_profile="", relogin=None, verify_url=""):
     attempts: list[AttemptRec] = []
+    # Keep the authenticated session fresh across a long run (see _REAUTH_INTERVAL).
+    _last_auth = [time.time()]
+    def _refresh():
+        nonlocal cookies, authz
+        if not relogin or time.time() - _last_auth[0] < _REAUTH_INTERVAL:
+            return
+        _last_auth[0] = time.time()
+        cookies, authz, rec = _reauth_if_expired(relogin, verify_url, cookies, authz,
+                                                 allow_internal, host)
+        if rec is not None:
+            _emit(attempts, rec, on_attempt)
     # Coverage floor: every module you selected runs. Candidate pool: the whole
     # available toolbox, so the LLM can adaptively pull in a deeper capability the
     # evidence calls for — beyond what was preselected.
@@ -939,6 +998,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
     while budget > 0:
         if cancelled and cancelled():
             break
+        _refresh()
         uncovered = [m for m in selected_mods if m not in run_set]
         remaining = [m for m in candidates if m not in run_set]
         if not remaining:

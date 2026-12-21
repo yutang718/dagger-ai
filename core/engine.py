@@ -85,11 +85,33 @@ def _execute(run_id: int, lang: str = "en") -> None:
         # manual session_cookies so scans run behind the login.
         _raw_cookies = getattr(campaign, "session_cookies", "") or ""
         _authz = ""
+        _relogin = None
+        _verify_url = target.endpoint or ""
+        _login_rec = None
         if (getattr(campaign, "login_mode", "") or "").strip():
-            sess = login.derive_session(campaign, bool(target.allow_internal))
+            # Verify the login actually authenticated (a captured cookie is not
+            # proof — a failed login often returns 200 + Set-Cookie on a
+            # re-rendered login page).
+            sess = login.derive_session(campaign, bool(target.allow_internal),
+                                        verify_url=_verify_url)
             if sess.get("cookies"):
                 _raw_cookies = (_raw_cookies + "\n" + sess["cookies"]).strip()
             _authz = sess.get("authz", "") or ""
+            from .records import AttemptRec, StepRec
+            _ok = bool(sess.get("ok"))
+            _login_rec = AttemptRec(
+                "auth-login",
+                f"Authenticate to {target.endpoint or ''} before scanning",
+                [StepRec("login",
+                         f"mode={getattr(campaign, 'login_mode', '')} "
+                         f"url={getattr(campaign, 'login_url', '')}",
+                         sess.get("diag", ""), "auto-login")],
+                _ok, 1.0 if _ok else 0.0, phase="plan")
+            # Re-login closure: the operator calls this when the session expires
+            # during a long engagement (see operator session refresh).
+            _ai = bool(target.allow_internal)
+            def _relogin(_c=campaign, _ai=_ai, _vu=_verify_url):
+                return login.derive_session(_c, _ai, verify_url=_vu)
         _ck = tools_client.cookie_header(_raw_cookies)
         _hdrs = {"User-Agent": "Dagger-AI/1.0"}
         if _ck:
@@ -100,6 +122,11 @@ def _execute(run_id: int, lang: str = "en") -> None:
                             headers=_hdrs)
         ctx = {"attempts": 0, "success": 0,
                "sev": {s: 0 for s in taxonomy.SEVERITY_ORDER}}
+        # Surface the login outcome as a visible attempt (✓ authenticated /
+        # ✗ failed) so a failed login never silently degrades to an unauth scan.
+        if _login_rec is not None:
+            _persist(db, run_id, _login_rec, None, ctx)
+            db.commit()
 
         if target.kind == "host":
             # AI pentest engagement: the operator drives real tools + web probes.
@@ -118,7 +145,8 @@ def _execute(run_id: int, lang: str = "en") -> None:
                 min(campaign.max_turns or config.MAX_TOOL_STEPS, config.MAX_TOOL_STEPS),
                 attacker.client, on_attempt=_emit_host,
                 cancelled=lambda: run_id not in _RUNNING, lang=lang,
-                cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief)
+                cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
+                relogin=_relogin, verify_url=_verify_url)
             if run_id not in _RUNNING:
                 run.status = "stopped"
         else:

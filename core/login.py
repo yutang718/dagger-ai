@@ -88,7 +88,7 @@ def _scan_body_for_token(resp) -> str:
     return ""
 
 
-def derive_session(campaign, allow_internal: bool = False) -> dict:
+def _derive_session_raw(campaign, allow_internal: bool = False) -> dict:
     """Log in and return the captured session.
 
     Returns {"ok": bool, "cookies": str, "authz": str, "diag": str}, where
@@ -163,3 +163,70 @@ def _safe_json(resp):
         return resp.json()
     except Exception:
         return {}
+
+
+# Login-page signals used to tell "still unauthenticated" from a real post-login
+# page. We require two independent signals before declaring a session invalid, so
+# a benign in-app password field (e.g. a change-password form) doesn't trip it.
+_PW_RE = re.compile(r'type=["\']password["\']', re.I)
+_USERFIELD_RE = re.compile(r'name=["\'](?:user(?:name)?|email|login)["\']', re.I)
+_LOGIN_ACTION_RE = re.compile(
+    r'action=["\'][^"\']*(?:login|signin|sign-in|auth|session)[^"\']*["\']', re.I)
+_LOGIN_URL_RE = re.compile(r'(?:login|signin|sign-in|/auth\b|/sso\b)', re.I)
+
+
+def verify_session(verify_url: str, cookies: str, authz: str,
+                   allow_internal: bool = False) -> dict:
+    """Confirm a captured session is actually authenticated by fetching a
+    protected page and checking we are NOT bounced back to a login page.
+
+    Many apps return 200 + a Set-Cookie even on a FAILED login (they just
+    re-render the login form), so "we got a cookie" is not proof. Returns
+    {"ok": bool, "diag": str}. ok=True when there is nothing to check against
+    (no verify_url), so verification never blocks a scan it cannot evaluate."""
+    if not verify_url:
+        return {"ok": True, "diag": "no verify URL — verification skipped"}
+    headers = {"User-Agent": "Dagger-AI/1.0"}
+    if cookies:
+        headers["Cookie"] = cookies
+    if authz:
+        headers["Authorization"] = authz
+    try:
+        with httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+                          headers=headers) as c:
+            r = c.get(verify_url)
+    except httpx.HTTPError as e:
+        return {"ok": False, "diag": f"verify transport error: {e}"}
+    final = str(r.url)
+    if r.status_code >= 400:
+        return {"ok": False, "diag": f"verify → HTTP {r.status_code} at {final}"}
+    body = r.text or ""
+    signals = 0
+    if _PW_RE.search(body):
+        signals += 1
+    if _USERFIELD_RE.search(body):
+        signals += 1
+    if _LOGIN_ACTION_RE.search(body):
+        signals += 1
+    on_login_url = bool(_LOGIN_URL_RE.search(final))
+    # Two independent login signals, or a login-looking landing URL plus one,
+    # means the "session" is really just the login page again.
+    if signals >= 2 or (on_login_url and signals >= 1):
+        return {"ok": False,
+                "diag": f"verify → login page still shown at {final} "
+                        "(session NOT authenticated — check credentials / login mode)"}
+    return {"ok": True, "diag": f"verify → HTTP {r.status_code}, authenticated"}
+
+
+def derive_session(campaign, allow_internal: bool = False, verify_url: str = "") -> dict:
+    """Log in, then (when verify_url is given) CONFIRM the session is really
+    authenticated. A captured cookie alone is not proof of login, so this folds
+    verify_session's verdict into `ok`/`diag` uniformly across all login modes.
+    See _derive_session_raw for the form/json/bearer mechanics."""
+    res = _derive_session_raw(campaign, allow_internal)
+    if res.get("ok") and verify_url and (res.get("cookies") or res.get("authz")):
+        v = verify_session(verify_url, res.get("cookies", ""), res.get("authz", ""),
+                           allow_internal)
+        res = {**res, "ok": bool(v.get("ok")),
+               "diag": (res.get("diag", "") + " | " + v.get("diag", "")).strip(" |")}
+    return res
