@@ -74,7 +74,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # wordlist passes it via the `wordlist` option.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         nmap sqlmap whatweb ffuf seclists dnsutils theharvester \
-        nikto sslscan wafw00f commix arjun testssl.sh wpscan zaproxy \
+        wafw00f commix arjun testssl.sh wpscan zaproxy \
         hydra exploitdb libpcap0.8 \
         git ca-certificates curl python3-pip \
         python3 python3-fastapi python3-uvicorn python3-pydantic \

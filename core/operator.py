@@ -24,15 +24,14 @@ from .records import AttemptRec, StepRec
 
 # module id -> (phase, runner tool). "web_probes" runs in-process.
 MODULES = {
-    "recon_nmap":          ("recon",       "nmap"),
     "recon_naabu":         ("recon",       "naabu"),
+    "recon_nmap":          ("recon",       "nmap"),
     "recon_subfinder":     ("recon",       "subfinder"),
     "recon_theharvester":  ("recon",       "theharvester"),
     "recon_dnsx":          ("recon",       "dnsx"),
     "probe_httpx":         ("fingerprint", "httpx"),
     "fingerprint_whatweb": ("fingerprint", "whatweb"),
     "waf_wafw00f":         ("fingerprint", "wafw00f"),
-    "tls_sslscan":         ("fingerprint", "sslscan"),
     "tls_tlsx":            ("fingerprint", "tlsx"),
     "discovery_ffuf":      ("discovery",   "ffuf"),
     "crawl_katana":        ("discovery",   "katana"),
@@ -40,7 +39,6 @@ MODULES = {
     "urls_gau":            ("discovery",   "gau"),
     "params_arjun":        ("discovery",   "arjun"),
     "vuln_nuclei":         ("vuln",        "nuclei"),
-    "vuln_nikto":          ("vuln",        "nikto"),
     "dast_zap":            ("vuln",        "zap"),
     "tls_testssl":         ("vuln",        "testssl"),
     "cms_wpscan":          ("vuln",        "wpscan"),
@@ -68,7 +66,6 @@ MODULE_META = {
     "probe_httpx": ("httpx web probe / tech detect", "httpx"),
     "fingerprint_whatweb": ("WhatWeb fingerprinting", "whatweb"),
     "waf_wafw00f": ("WAFW00F WAF detection", "wafw00f"),
-    "tls_sslscan": ("sslscan TLS/SSL analysis", "sslscan"),
     "tls_tlsx": ("tlsx TLS fingerprint & cert hygiene", "tlsx"),
     "discovery_ffuf": ("ffuf content discovery", "ffuf"),
     "crawl_katana": ("Katana crawl / URL discovery", "katana"),
@@ -76,7 +73,6 @@ MODULE_META = {
     "urls_gau": ("gau historical URL discovery", "gau"),
     "params_arjun": ("arjun hidden-parameter discovery", "arjun"),
     "vuln_nuclei": ("Nuclei vulnerability scan", "nuclei"),
-    "vuln_nikto": ("Nikto web-server scan", "nikto"),
     "dast_zap": ("OWASP ZAP automated DAST scan", "zaproxy"),
     "tls_testssl": ("testssl.sh TLS vulnerability scan", "testssl.sh"),
     "cms_wpscan": ("wpscan WordPress scan", "wpscan"),
@@ -188,7 +184,12 @@ def _tool_invocation(tool: str, url: str, host: str, attempts=None):
     """(target, options) for a tool: host-oriented tools get the bare host,
     searchsploit gets service/version terms gathered from prior attempts, and
     web-path tools get the URL."""
-    if tool in ("nmap", "naabu", "tlsx"):
+    if tool == "nmap":
+        # Chain from naabu: scan exactly the ports recon already found open
+        # (precise -sV) instead of guessing the top 200.
+        dp = _discovered_ports(attempts)
+        return (host, {"ports": dp}) if dp else (host, None)
+    if tool in ("naabu", "tlsx"):
         return host, None
     if tool == "searchsploit":
         return host, {"terms": _service_terms(attempts)}
@@ -971,8 +972,11 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
     #     overlapping their subprocess/network waits collapses the slowest phase
     #     with no loss of adaptivity: the deeper discovery/vuln/exploit choices
     #     still go through the closed loop below, now seeded with full recon.
+    # nmap is held back from the parallel batch so it can run AFTER naabu and
+    # scan exactly the ports naabu found open (service/version chaining).
     pre = [m for m in candidates
-           if MODULES[m][0] in ("recon", "fingerprint") and MODULES[m][1] != "__builtin__"]
+           if MODULES[m][0] in ("recon", "fingerprint") and MODULES[m][1] != "__builtin__"
+           and m != "recon_nmap"]
     if pre and not (cancelled and cancelled()):
         res_map = _parallel_tool_runs(pre, url, host, allow_internal, cookies, authz)
         for mod in sorted(pre, key=lambda m: PHASE_ORDER.index(MODULES[m][0])):
@@ -989,6 +993,19 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             _emit(attempts, a, on_attempt)
             run_set.add(mod)
             ran.append((mod, len(res.get("findings", []) or [])))
+
+    # naabu → nmap: now that recon has found the open ports, run nmap -sV against
+    # exactly those (via _tool_invocation reading the discovered ports), instead
+    # of a blind top-200 sweep.
+    if ("recon_nmap" in candidates and "recon_nmap" not in run_set
+            and not (cancelled and cancelled())):
+        recs, hits = _run_module("recon_nmap", url, host, allow_internal,
+                                 "service/version detection on discovered open ports",
+                                 client, lang, cookies, attempts=attempts, authz=authz)
+        for a in recs:
+            _emit(attempts, a, on_attempt)
+        run_set.add("recon_nmap")
+        ran.append(("recon_nmap", hits))
 
     # 2) CLOSED LOOP — each step the LLM re-reads the evidence gathered so far and
     #    picks the most valuable next module (from the whole toolbox), or declares

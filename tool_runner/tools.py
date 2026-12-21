@@ -189,7 +189,13 @@ SENSITIVE_PATHS = (".git", ".env", "backup", "admin", "config", "wp-admin", "php
 def nmap(target, options=None, timeout=240):
     if not _which("nmap"):
         return _result("nmap", "nmap", available=False)
-    cmd = ["nmap", "-sT", "-sV", "-Pn", "-T4", "--top-ports", "200", "-oX", "-", target]
+    # Chain from naabu: if the operator passes the open ports naabu already
+    # discovered, do a precise `-sV` on exactly those (faster and more accurate
+    # than guessing). Otherwise fall back to a top-200 sweep.
+    ports = (options or {}).get("ports") or []
+    spec = ",".join(str(int(p)) for p in ports if str(p).strip().isdigit() and 0 < int(p) < 65536)
+    port_args = ["-p", spec] if spec else ["--top-ports", "200"]
+    cmd = ["nmap", "-sT", "-sV", "-Pn", "-T4"] + port_args + ["-oX", "-", target]
     rc, out, ms, err = _run(cmd, timeout)
     obs, findings = [], []
     try:
@@ -498,49 +504,6 @@ def wafw00f(target, options=None, timeout=90):
     if not obs and re.search(r"(No WAF|seems to be behind no)", out or "", re.I):
         obs = ["No WAF detected"]
     return _result("wafw00f", cmd, rc, out, ms, [], obs, error=err)
-
-
-# --------------------------------------------------------- sslscan (TLS/SSL)
-def sslscan(target, options=None, timeout=120):
-    if not _which("sslscan"):
-        return _result("sslscan", "sslscan", available=False)
-    host = _host_only(target)
-    if ":" not in host:
-        host += ":443"
-    cmd = ["sslscan", "--no-colour", host]
-    rc, out, ms, err = _run(cmd, timeout)
-    findings, obs = [], []
-    for proto, sev in (("SSLv2", "high"), ("SSLv3", "high"), ("TLSv1.0", "medium"), ("TLSv1.1", "medium")):
-        if re.search(rf"{re.escape(proto)}\s+enabled", out or "") or \
-           re.search(rf"Accepted.*{re.escape(proto)}", out or ""):
-            obs.append(f"{proto} enabled")
-            findings.append({"title": f"Weak TLS protocol enabled: {proto}", "severity": sev,
-                             "owasp": "A02", "mitre": "T1040", "evidence": proto,
-                             "description": f"{proto} is deprecated and insecure.",
-                             "remediation": "Disable legacy SSL/TLS; require TLS 1.2+."})
-    return _result("sslscan", cmd, rc, out, ms, findings, obs, error=err)
-
-
-# --------------------------------------------------------- nikto (vuln)
-def nikto(target, options=None, timeout=300):
-    if not _which("nikto"):
-        return _result("nikto", "nikto", available=False)
-    cmd = ["nikto", "-h", target, "-nointeractive", "-maxtime", "180s", "-ask", "no"]
-    rc, out, ms, err = _run(cmd, timeout)
-    findings, obs = [], []
-    for line in (out or "").splitlines():
-        line = line.strip()
-        if line.startswith("+ ") and len(line) > 6:
-            item = line[2:].strip()
-            obs.append(item[:160])
-            low = item.lower()
-            if any(k in low for k in ("osvdb", "vulnerable", "injection", "xss", "disclosure",
-                                      "default", "backup", "admin", "outdated", "deprecated", ".git", "cve")):
-                findings.append({"title": "Nikto: " + item[:90], "severity": "medium", "owasp": "A05",
-                                 "mitre": "T1595", "evidence": item[:200],
-                                 "description": "Nikto flagged a potential web-server issue.",
-                                 "remediation": "Review and remediate the flagged item."})
-    return _result("nikto", cmd, rc, out, ms, findings[:30], obs[:60], error=err)
 
 
 # ----------------------------------------------------------- OWASP ZAP (DAST)
@@ -1159,8 +1122,8 @@ REGISTRY = {
     "nmap": nmap, "httpx": httpx, "nuclei": nuclei, "ffuf": ffuf,
     "whatweb": whatweb, "sqlmap": sqlmap,
     "subfinder": subfinder, "theharvester": theharvester, "dnsx": dnsx,
-    "katana": katana, "wafw00f": wafw00f, "sslscan": sslscan,
-    "nikto": nikto, "zap": zap, "dalfox": dalfox, "commix": commix,
+    "katana": katana, "wafw00f": wafw00f,
+    "zap": zap, "dalfox": dalfox, "commix": commix,
     "gau": gau, "arjun": arjun, "testssl": testssl, "wpscan": wpscan, "gitsecrets": gitsecrets,
     "jsendpoints": jsendpoints,
     "naabu": naabu, "tlsx": tlsx, "searchsploit": searchsploit, "hydra": hydra,

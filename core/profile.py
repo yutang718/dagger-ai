@@ -35,7 +35,7 @@ _CVE = re.compile(r"\bCVE-\d{4}-\d{3,7}\b", re.I)
 _WAF = re.compile(r"\b(cloudflare|akamai|incapsula|imperva|sucuri|f5|big-?ip|mod_?security|"
                   r"aws\s?waf|awswaf|barracuda|fortiweb|wordfence|wallarm|fastly|azure\s?waf)\b", re.I)
 _HOSTNAME = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,}[a-z]{2,})\b", re.I)
-# TLS vulnerability titles the testssl/sslscan wrappers emit.
+# TLS vulnerability titles the testssl wrapper emits.
 _TLS_ISSUE = re.compile(r"TLS vulnerability:\s*([A-Za-z0-9 ()]+)")
 
 # Technologies worth surfacing (lower-case). Matched exact or as a substring.
