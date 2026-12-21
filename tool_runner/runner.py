@@ -7,9 +7,8 @@ sandbox model used by Strix/PentAGI.
 
 Safety gate:
   * A shared token (TOOL_RUNNER_TOKEN) must match — only the app may drive it.
-  * Link-local / cloud-metadata addresses are refused unless allow_internal is
-    explicitly set (used only for the bundled lab target), so the platform can't
-    be turned against its own host's metadata service.
+  * Link-local and loopback are always blocked. Only the authorized bundled
+    demo hostname may use private addresses.
 """
 from __future__ import annotations
 
@@ -72,11 +71,11 @@ def _host(target: str) -> str:
     return target.split("/")[0].split(":")[0]
 
 
-def _is_internal(host: str) -> bool:
+def _is_internal(host: str, allow_private: bool) -> bool:
     # Shared implementation (tools.is_internal_host): checks every resolved
     # address across IPv4 and IPv6 and fails closed on resolution failure, so an
     # IPv6-only or unresolvable name can't slip past this gate.
-    return tools.is_internal_host(host)
+    return tools.is_internal_host(host, allow_private)
 
 
 @app.get("/health")
@@ -97,8 +96,8 @@ def run(body: RunIn, x_runner_token: str = Header(default="")):
     if not fn:
         raise HTTPException(400, f"unknown tool: {body.tool}")
     host = _host(body.target)
-    if _is_internal(host) and not body.allow_internal:
-        raise HTTPException(403, "refusing link-local/metadata/loopback target (safety gate)")
+    if _is_internal(host, body.allow_internal and host == "vulnerable-webapp"):
+        raise HTTPException(403, "refusing out-of-scope target (safety gate)")
     opts = dict(body.options or {})
     if body.cookies:
         opts["cookies"] = body.cookies

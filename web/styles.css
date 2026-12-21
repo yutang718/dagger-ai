@@ -193,7 +193,7 @@ button.exp{background:var(--panel2);border:1px solid var(--line);color:var(--ink
 button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
 .ok{color:var(--ok)} .no{color:var(--muted)}
 .status{font-weight:700;text-transform:capitalize}
-.status.running{color:var(--med)} .status.done{color:var(--ok)}
+.status.stopping,.status.running{color:var(--med)} .status.done{color:var(--ok)}
 .status.error{color:var(--crit)} .status.queued{color:var(--accent)} .status.stopped{color:var(--muted)}
 
 /* probe picker */
@@ -535,3 +535,63 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:7px;border:2px solid var(--bg)}
 ::-webkit-scrollbar-thumb:hover{background:var(--muted)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+.model-grid { align-items: start; }
+.model-grid .panel { min-width: 0; overflow-wrap: anywhere; }
+.model-grid label { display: block; margin: 14px 0 6px; }
+.model-grid input:not([type=checkbox]), .model-grid select { display: block; width: 100%; margin-top: 6px; }
+.model-grid input[type=checkbox] { width: auto; }
+.model-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.model-grid [hidden] { display: none; }
+@media (max-width: 820px) { .model-grid { grid-template-columns: 1fr; } }
+
+/* Reports */
+#report-target { width: min(100%, 360px); }
+.report-tabs, .report-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.report-tabs { padding:4px; background:var(--panel2); border-radius:10px; }
+.report-tabs .ghost { border-color:transparent; }
+.report-controls label { display:grid; gap:5px; margin:0; min-width:0; flex:1 1 225px; }
+.report-controls select { width:auto; max-width:100%; }
+.report-controls input { flex:1 1 215px; min-width:0; }
+.report-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:16px 0; }
+.report-metrics .panel { margin:0; color:var(--muted); }
+.report-metrics b { display:block; font-size:26px; font-variant-numeric:tabular-nums; color:var(--ink); margin-top:6px; }
+.report-metrics .panel:first-child { border-top:2px solid var(--accent); }
+.report-list .row { flex-wrap:wrap; }
+#risk-rows { max-height:65vh; margin-top:14px; }
+#risk-rows td:first-child { min-width:170px; max-width:460px; color:var(--muted); font-size:12px; }
+#risk-rows .risk-link { display:block; text-align:left; font-size:14px; padding:0; margin-bottom:5px;
+  color:var(--ink); background:none; box-shadow:none; white-space:normal; overflow-wrap:anywhere; }
+#risk-rows .risk-link:hover, .risk-change.persistent { color:var(--accent); }
+.risk-change.new { color:var(--high); }
+.risk-change.not_seen { color:var(--muted); }
+#risk-edit, .risk-entry { margin:16px 0; padding:14px; border:1px solid var(--line); border-radius:10px; background:var(--panel2); }
+.risk-entry p { white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:0; }
+#risk-edit select, #risk-edit textarea { display:block; width:100%; margin:6px 0; }
+@media(max-width:760px){
+  .report-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .report-controls select { width:100%; }
+}
+.risk-observation { display:flex; align-items:center; gap:12px; padding:5px 0; }
+
+/* Keep long endpoints and table controls inside the page on smaller screens. */
+.panel:has(> table) { overflow-x:auto; }
+.target-list td:nth-child(3) { overflow-wrap:anywhere; }
+.target-list td:last-child button { white-space:nowrap; }
+@media (max-width:760px) {
+  main > .spread, .report-list > .spread { flex-wrap:wrap; }
+  .target-heading { margin-bottom:14px; }
+  .target-heading .row { gap:8px; }
+  .target-list table, .target-list tbody { display:block; }
+  .target-list thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .target-list tr { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 0; }
+  .target-list tr + tr { border-top:1px solid var(--line); }
+  .target-list td { border:none; padding:0; min-width:0; overflow-wrap:anywhere; }
+  .target-list td:nth-child(3) { order:1; width:100%; }
+  .target-list td:nth-child(4) { margin-left:auto; }
+  .target-list td:last-child { order:2; display:flex; flex-wrap:wrap; gap:6px; }
+}
+@media (max-width:760px) {
+  .mon-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mon-tiles .mtile { overflow-wrap:anywhere; }
+}

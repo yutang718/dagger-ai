@@ -1,15 +1,4 @@
-"""Runtime settings (operator-configurable from the console).
-
-The attacker/judge LLM can be configured two ways:
-  * environment variables (config.ATTACKER_*) — the deployment default, and
-  * the console Settings page — stored in the `settings` table under key
-    "llm" and taking precedence over the environment at runtime.
-
-This lets an operator "bring their own LLM" (OpenAI-compatible or Anthropic)
-and switch it live without restarting the container, while still booting with
-a sane default (offline engine) when nothing is configured. The stored API
-key never leaves the server: API responses expose only `has_api_key`.
-"""
+"""Encrypted role overrides. Public responses omit credentials."""
 from __future__ import annotations
 
 from typing import Any
@@ -44,43 +33,102 @@ def _put(key: str, value: dict[str, Any]) -> None:
         db.close()
 
 
-def llm_config() -> dict[str, Any]:
-    """Effective attacker/judge LLM config (DB over env). Includes the api_key
-    for internal use by LLMClient; never return this straight to the client."""
-    stored = _get(LLM_KEY)
-    cfg = {
-        "provider": config.ATTACKER_PROVIDER,
-        "base_url": config.ATTACKER_BASE_URL,
-        "api_key": config.ATTACKER_API_KEY,
-        "model": config.ATTACKER_MODEL,
-        "api_version": config.ATTACKER_API_VERSION,
-    }
-    cfg.update({k: v for k, v in stored.items() if k in cfg and v is not None})
-    cfg["source"] = "console" if stored else "environment"
-    return cfg
+_FIELDS = ("provider", "base_url", "model", "api_version", "api_key")
+_KEYS = {"attacker": LLM_KEY, "judge": "llm_judge"}
 
 
-def llm_config_public() -> dict[str, Any]:
-    """Same, but with the key redacted — safe to send to the browser."""
-    cfg = llm_config()
-    key = cfg.pop("api_key", "")
+def _environment(role):
+    return {field: getattr(config, f"{role}_{field}".upper()) for field in _FIELDS}
+
+
+def _destination(cfg):
+    return cfg["provider"], cfg["base_url"].rstrip("/")
+
+
+def llm_config(role="attacker"):
+    stored = _get(_KEYS[role])
+    env = _environment(role)
+    mode = "independent"
+    if role == "judge":
+        mode = stored.get("mode", "independent" if any(env.values()) else "follow")
+        if mode == "follow":
+            return dict(llm_config(), mode="follow", source="console" if stored else "environment")
+        if mode == "offline" or (not stored and env["provider"] == "offline"):
+            return dict.fromkeys(_FIELDS, "") | {"provider": "offline", "mode": "offline",
+                                                "source": "console" if stored else "environment"}
+        # A model-only env override can share the same deployment. A separate
+        # endpoint never inherits credentials, even across subsequent edits.
+        if not stored:
+            if not env["provider"] and not env["base_url"] and not env["api_key"]:
+                # Only model/version changed: preserve the entire credential binding.
+                return dict(llm_config() | {k: v for k, v in env.items() if v},
+                            mode=mode, source="environment")
+            if not env["provider"]:
+                # Never let console edits route an environment key to another provider.
+                env["provider"] = config.ATTACKER_PROVIDER
+                if not env["base_url"]:
+                    env["base_url"] = config.ATTACKER_BASE_URL
+    cfg = {k: stored.get(k, env[k]) for k in _FIELDS}
+    if stored and "api_key" not in stored and _destination(cfg) != _destination(env):
+        cfg["api_key"] = ""
+    return dict(cfg, mode=mode, source="console" if stored else "environment")
+
+
+def llm_config_public(role="attacker"):
+    cfg = llm_config(role)
+    key = cfg.pop("api_key")
     cfg["has_api_key"] = bool(key)
     cfg["online"] = config.provider_online(cfg["provider"], key, cfg["base_url"])
     return cfg
 
 
-def set_llm_config(provider: str, base_url: str, model: str,
-                   api_key: str | None, api_version: str = "") -> dict[str, Any]:
-    """Persist an LLM config change. `api_key=None` keeps the existing key;
-    an empty string clears it. Returns the public (redacted) config."""
-    if provider not in _ALLOWED_PROVIDERS:
-        raise ValueError(f"unknown provider '{provider}'")
-    stored = _get(LLM_KEY)
-    stored["provider"] = provider
-    stored["base_url"] = (base_url or "").strip()
-    stored["model"] = (model or "").strip()
-    stored["api_version"] = (api_version or "").strip()
-    if api_key is not None:
-        stored["api_key"] = api_key.strip()
-    _put(LLM_KEY, stored)
-    return llm_config_public()
+def set_llm_config(provider, base_url, model, api_key, api_version="", role="attacker",
+                   mode="independent"):
+    from urllib.parse import urlsplit, parse_qsl
+    if mode != "independent":
+        if role != "judge" or mode not in ("follow", "offline"):
+            raise ValueError("Invalid model mode")
+        _put(_KEYS[role], {"mode": mode})
+        return llm_config_public(role)
+    if provider not in _ALLOWED_PROVIDERS or (role == "judge" and provider == "offline"):
+        raise ValueError("Invalid provider")
+    url = base_url.strip().rstrip("/")
+    if url:
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
+                or parsed.password or parsed.fragment or any(k != "api-version"
+                for k, _ in parse_qsl(parsed.query, keep_blank_values=True))):
+            raise ValueError("Invalid base URL or embedded credentials")
+    if provider == "azure" and not url:
+        raise ValueError("Azure requires a base URL")
+    cfg = dict(provider=provider, base_url=url, model=model.strip(),
+               api_version=api_version.strip(), mode=mode)
+    old = llm_config(role)
+    if provider == "offline":
+        api_key = ""
+    if api_key is None:
+        same = old["mode"] == mode and _destination(old) == _destination(cfg)
+        if not same and old["api_key"] and old["mode"] == mode:
+            raise ValueError("Replace or explicitly clear the API key when changing destination")
+        if not same:
+            cfg["api_key"] = ""
+        elif role == "judge" and old["source"] == "environment" and not (
+                config.JUDGE_PROVIDER or config.JUDGE_BASE_URL or config.JUDGE_API_KEY):
+            if old["api_key"]:
+                raise ValueError("Enter or clear the key to create an independent configuration")
+            cfg["api_key"] = ""
+        elif "api_key" in _get(_KEYS[role]):
+            cfg["api_key"] = old["api_key"]
+    else:
+        cfg["api_key"] = api_key.strip()
+    _put(_KEYS[role], cfg)
+    return llm_config_public(role)
+
+
+def reset(role):
+    with SessionLocal() as db:
+        row = db.get(Setting, _KEYS[role])
+        if row:
+            db.delete(row)
+            db.commit()
+    return llm_config_public(role)

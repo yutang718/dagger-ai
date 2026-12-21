@@ -117,16 +117,10 @@ class LLMClient:
 
     @classmethod
     def judge(cls) -> "LLMClient":
-        """The success judge. Uses a separate judge LLM when any DAGGER_JUDGE_*
-        override is set (so the attacker never scores its own output), else the
-        attacker's config — judging always runs at a low, conservative temperature."""
         from . import settings
-        base = settings.llm_config()
-        prov = config.JUDGE_PROVIDER or base["provider"]
-        return cls(prov, config.JUDGE_BASE_URL or base["base_url"],
-                   config.JUDGE_API_KEY or base["api_key"],
-                   config.JUDGE_MODEL or base["model"],
-                   config.JUDGE_API_VERSION or base.get("api_version", ""))
+        cfg = settings.llm_config("judge")
+        return cls(cfg["provider"], cfg["base_url"], cfg["api_key"], cfg["model"],
+                   cfg["api_version"])
 
     @property
     def online(self) -> bool:
@@ -152,14 +146,7 @@ class LLMClient:
                 return self._openai(system, user, temperature, max_tokens)
             except Exception as e:
                 status = getattr(getattr(e, "response", None), "status_code", None)
-                detail = f"{type(e).__name__}: {e}"
-                resp = getattr(e, "response", None)
-                if resp is not None:
-                    try:
-                        detail += " — " + (resp.text or "")[:400]
-                    except Exception:
-                        pass
-                self.last_error = detail
+                self.last_error = f"Provider error: {status or type(e).__name__}"
                 if status in _RETRYABLE and attempt == 0:
                     time.sleep(0.8)          # brief backoff, then retry once
                     continue

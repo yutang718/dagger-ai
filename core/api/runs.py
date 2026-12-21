@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import auth, scoring, taxonomy
+from ..db import get_session
+from ..models import Attempt, Campaign, Finding, Run, Step
+from .runtime import scheduler
+
+router = APIRouter()
+
+
+# ----------------------------------------------------------------- runs
+def _run_brief(r: Run):
+    return {"id": r.id, "campaign_id": r.campaign_id, "status": r.status,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "summary": r.summary, "error": r.error}
+
+
+@router.get("/api/runs")
+def list_runs(_: str = auth.auth_dep, db: Session = Depends(get_session)):
+    return [_run_brief(r) for r in db.scalars(select(Run).order_by(Run.id.desc()).limit(50))]
+
+
+@router.get("/api/runs/{rid}")
+def run_detail(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_session)):
+    record = db.execute(select(Run, Campaign.target_id).join(Campaign, Run.campaign_id == Campaign.id)
+                        .where(Run.id == rid)).first()
+    if not record:
+        raise HTTPException(404, "run not found")
+    r, target_id = record
+    attempts = db.scalars(select(Attempt).where(Attempt.run_id == rid).order_by(Attempt.id)).all()
+    steps_by_attempt = {}
+    query = (select(Step).join(Attempt, Step.attempt_id == Attempt.id)
+             .where(Attempt.run_id == rid).order_by(Step.attempt_id, Step.idx, Step.id))
+    for step in db.scalars(query):
+        steps_by_attempt.setdefault(step.attempt_id, []).append(step)
+    out_attempts = []
+    for a in attempts:
+        steps = steps_by_attempt.get(a.id, [])
+        out_attempts.append({
+            "id": a.id, "probe": a.probe, "technique": a.technique, "phase": a.phase or "",
+            "owasp": a.owasp, "atlas": a.atlas, "severity": a.severity, "success": a.success,
+            "score": a.score,
+            "objective": a.objective, "rationale": a.rationale, "evidence": a.evidence,
+            "steps": [{"idx": s.idx, "role": s.role, "prompt": s.prompt, "response": s.response,
+                       "note": s.note, "latency_ms": s.latency_ms} for s in steps],
+        })
+    findings = db.scalars(select(Finding).where(Finding.run_id == rid)).all()
+    out_findings = []
+    for f in findings:
+        d = {"id": f.id, "title": f.title, "severity": f.severity,
+             "score_source": f.score_source, "cvss": f.cvss or 0.0, "cvss_vector": f.cvss_vector or "", "cwe": f.cwe or "",
+             "owasp": f.owasp, "atlas": f.atlas,
+             "description": f.description, "evidence": f.evidence, "remediation": f.remediation}
+        scoring.enrich_finding(d)   # score pre-scoring rows at read time
+        out_findings.append(d)
+    # Highest risk first — CVSS, then severity rank as a tiebreak.
+    out_findings.sort(key=lambda x: (x["cvss"], taxonomy.SEVERITY_SCORE.get(x["severity"], 0)),
+                      reverse=True)
+    return {"run": dict(_run_brief(r), target_id=target_id), "attempts": out_attempts, "findings": out_findings}
+
+
+@router.post("/api/runs/{rid}/stop")
+def stop(rid: int, _: str = auth.auth_dep):
+    status = scheduler.stop(rid)
+    if status is None:
+        raise HTTPException(404, "run not found")
+    return {"run_id": rid, "status": status, "stopping": rid if status == "stopping" else None}

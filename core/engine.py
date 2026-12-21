@@ -1,28 +1,23 @@
 """Campaign execution engine.
 
-Runs in a background thread per Run. For each selected probe it invokes the
+Runs inside a bounded worker. For each selected probe it invokes the
 chosen orchestrator against the target, persists every attempt and its steps
 (the structured "attach" trail), then distills successful attempts into
 Findings with severity, OWASP/ATLAS mapping, evidence and remediation.
 """
 from __future__ import annotations
 
-import threading
-from datetime import datetime
-
-import httpx
+from threading import Event
 
 from sqlalchemy import select
 
-from . import config, profile, scoring, taxonomy
+from . import access, config, profile, scoring, taxonomy
 from .db import SessionLocal
 from .models import Attempt, Campaign, Finding, Run, Step, Target
 from .orchestrators import AttackerAgent
 from .orchestrators import run as orchestrate
 from .probes import get as get_probe
 from .targets import TargetClient
-
-_RUNNING: set[int] = set()
 
 
 def _accumulated_profile(db, target: Target, exclude_run_id: int | None = None) -> dict:
@@ -53,26 +48,24 @@ def _accumulated_profile(db, target: Target, exclude_run_id: int | None = None) 
     return prof
 
 
-def start_run(run_id: int, lang: str = "en") -> None:
-    t = threading.Thread(target=_execute, args=(run_id, lang), daemon=True)
-    t.start()
-
-
-def stop_run(run_id: int) -> None:
-    _RUNNING.discard(run_id)
-
-
-def _execute(run_id: int, lang: str = "en") -> None:
-    _RUNNING.add(run_id)
+def execute_run(run_id: int, lang: str, cancel: Event) -> None:
+    http = None
     db = SessionLocal()
+    token = access.cancel_event.set(cancel)
     try:
         run = db.get(Run, run_id)
         if not run:
             return
         campaign = db.get(Campaign, run.campaign_id)
         target = db.get(Target, campaign.target_id)
-        run.status = "running"
-        db.commit()
+        if not target or (config.REQUIRE_AUTHORIZATION and not target.authorized):
+            raise ValueError("Target authorization required")
+        if run.target_snapshot and run.target_snapshot["endpoint"] != target.endpoint:
+            raise ValueError("Target changed while queued")
+        if campaign.login_mode:
+            access.require_same(target.endpoint, campaign.login_url)
+        if cancel.is_set():
+            return
 
         # Per-engagement token meter (visible to every LLM call in this thread).
         from .llm_client import new_meter
@@ -94,6 +87,8 @@ def _execute(run_id: int, lang: str = "en") -> None:
             # re-rendered login page).
             sess = login.derive_session(campaign, bool(target.allow_internal),
                                         verify_url=_verify_url)
+            if not sess.get("ok"):
+                raise ValueError("Login verification failed")
             if sess.get("cookies"):
                 _raw_cookies = (_raw_cookies + "\n" + sess["cookies"]).strip()
             _authz = sess.get("authz", "") or ""
@@ -118,7 +113,7 @@ def _execute(run_id: int, lang: str = "en") -> None:
             _hdrs["Cookie"] = _ck
         if _authz:
             _hdrs["Authorization"] = _authz
-        http = httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+        http = access.client(target.endpoint, target.allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                             headers=_hdrs)
         ctx = {"attempts": 0, "success": 0,
                "sev": {s: 0 for s in taxonomy.SEVERITY_ORDER}}
@@ -128,6 +123,8 @@ def _execute(run_id: int, lang: str = "en") -> None:
             _persist(db, run_id, _login_rec, None, ctx)
             db.commit()
 
+        if cancel.is_set():
+            return
         if target.kind == "host":
             # AI pentest engagement: the operator drives real tools + web probes.
             # Persist each attempt as it is produced so the Live Monitor streams.
@@ -144,15 +141,12 @@ def _execute(run_id: int, lang: str = "en") -> None:
                 bool(target.allow_internal),
                 min(campaign.max_turns or config.MAX_TOOL_STEPS, config.MAX_TOOL_STEPS),
                 attacker.client, on_attempt=_emit_host,
-                cancelled=lambda: run_id not in _RUNNING, lang=lang,
+                cancelled=cancel.is_set, lang=lang,
                 cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
                 relogin=_relogin, verify_url=_verify_url)
-            if run_id not in _RUNNING:
-                run.status = "stopped"
         else:
             for probe_id in (campaign.probes or []):
-                if run_id not in _RUNNING:
-                    run.status = "stopped"
+                if cancel.is_set():
                     break
                 probe = get_probe(probe_id)
                 if not probe:
@@ -179,25 +173,12 @@ def _execute(run_id: int, lang: str = "en") -> None:
             "worst": taxonomy.worst([s for s, n in ctx["sev"].items() if n]),
             "usage": meter.as_dict(),
         }
-        if run.status != "stopped":
-            run.status = "done"
-        run.finished_at = datetime.utcnow()
         db.commit()
-    except Exception as e:  # record failure instead of dying silently
-        db.rollback()
-        run = db.get(Run, run_id)
-        if run:
-            run.status = "error"
-            run.error = str(e)[:2000]
-            run.finished_at = datetime.utcnow()
-            db.commit()
     finally:
-        _RUNNING.discard(run_id)
-        try:
-            http.close()
-        except Exception:
-            pass
+        access.cancel_event.reset(token)
         db.close()
+        if http is not None:
+            http.close()
 
 
 def _persist(db, run_id, a, probe, ctx):
@@ -262,7 +243,7 @@ def _persist(db, run_id, a, probe, ctx):
             db.add(Finding(
                 run_id=run_id, attempt_id=row.id,
                 title=f.get("title", "finding"), severity=fs,
-                cvss=f.get("cvss", 0.0), cvss_vector=f.get("cvss_vector", ""),
+                score_source=f["score_source"], cvss=f.get("cvss", 0.0), cvss_vector=f.get("cvss_vector", ""),
                 cwe=f.get("cwe", ""),
                 owasp=f.get("owasp", ""), atlas=f.get("mitre", ""),
                 description=f.get("description", ""), evidence=f.get("evidence", ""),
@@ -284,7 +265,7 @@ def _finding(run_id, attempt_id, probe, a) -> Finding:
     return Finding(
         run_id=run_id, attempt_id=attempt_id,
         title=f"{probe.name} — {owlabel}",
-        severity=probe.severity, cvss=sc["cvss"], cvss_vector=sc["cvss_vector"], cwe=sc["cwe"],
+        severity=probe.severity, score_source=sc["score_source"], cvss=sc["cvss"], cvss_vector=sc["cvss_vector"], cwe=sc["cwe"],
         owasp=probe.owasp, atlas=probe.mitre,
         description=f"{probe.description}\n\nTechnique: {a.technique}\nJudge: {a.rationale}",
         evidence=a.evidence or "(see attempt steps)",

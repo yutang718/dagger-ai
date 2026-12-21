@@ -1,3 +1,5 @@
+**Before upgrading**, follow [the credential migration steps](README.md#upgrading-existing-installations). Generate a separate persistent `DAGGER_DATA_KEY` with `openssl rand -hex 32` and store it separately from database backups.
+
 # Deploying Dagger-AI to the cloud
 
 Dagger-AI is a standard Docker Compose app, so it runs on any cloud that can
@@ -39,7 +41,7 @@ git clone https://github.com/yutang718/dagger-ai
 cd dagger-ai
 cp .env.prod.example .env
 openssl rand -hex 32          # paste into DAGGER_SECRET_KEY
-nano .env                     # set DAGGER_DOMAIN, admin user/password, secret
+nano .env                     # set domain, admin credentials, DAGGER_SECRET_KEY and DAGGER_DATA_KEY
 ```
 
 **5. Launch the production stack** (console + auto-HTTPS reverse proxy, no demo targets):

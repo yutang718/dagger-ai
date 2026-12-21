@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+from collections import deque
+from threading import Lock
 
 from fastapi import Depends, Header, HTTPException
 
@@ -32,17 +34,31 @@ def verify(token: str) -> str | None:
         return None
     if not hmac.compare_digest(_sign(payload).rsplit(".", 1)[1], sig):
         return None
-    user, exp = payload.split(":")
-    if int(exp) < time.time():
+    user, exp = payload.rsplit(":", 1)
+    if user != config.ADMIN_USER or int(exp) <= time.time():
         return None
     return user
 
 
+# Single-operator, process-local throttle. Never trust a forwarded IP header.
+_failures = deque()
+_lock = Lock()
+
+
 def login(user: str, password: str) -> str | None:
-    if hmac.compare_digest(user, config.ADMIN_USER) and \
-       hmac.compare_digest(password, config.ADMIN_PASSWORD):
-        return issue_token(user)
-    return None
+    with _lock:
+        now = time.monotonic()
+        while _failures and _failures[0] <= now - 60:
+            _failures.popleft()
+        if len(_failures) >= 10:
+            raise HTTPException(429, "Too many attempts", headers={"Retry-After": "60"})
+        if (config.ADMIN_PASSWORD and config.SECRET_KEY
+                and hmac.compare_digest(user.encode(), config.ADMIN_USER.encode())
+                and hmac.compare_digest(password.encode(), config.ADMIN_PASSWORD.encode())):
+            _failures.clear()
+            return issue_token(user)
+        _failures.append(now)
+        return None
 
 
 def current_user(authorization: str = Header(default="")) -> str:

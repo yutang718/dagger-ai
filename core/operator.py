@@ -15,7 +15,7 @@ import re
 import time
 from urllib.parse import urlparse
 
-import httpx
+from . import access
 
 from . import config, tools_client
 from .llm_client import ANALYTIC_TEMP, LLMClient
@@ -338,7 +338,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
         phase, tool = MODULES[mod]
         budget -= 1
         if tool == "__builtin__":
-            for a in _web_probe_attempts(url, lang, cookies, authz):
+            for a in _web_probe_attempts(url, lang, cookies, authz, allow_internal):
                 _emit(attempts, a, on_attempt)
             continue
         tgt, opts = _tool_invocation(tool, url, host, attempts)
@@ -350,7 +350,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
                 _emit(attempts, sa, on_attempt)
 
     # ---- auto-verify EVERY discovered vuln (not just PHP) ----
-    for a in _exploit_verification(url, attempts, lang, cookies, authz):
+    for a in _exploit_verification(url, attempts, lang, cookies, authz, allow_internal):
         _emit(attempts, a, on_attempt)
 
     # ---- post-exploitation impact assessment (read-only, online only) ----
@@ -410,7 +410,7 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
                       findings=findings, phase=phase)
 
 
-def _web_probe_attempts(url, lang="en", cookies="", authz="") -> list[AttemptRec]:
+def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
     """Run the in-process web probes (OWASP) against the URL as part of exploit phase."""
     from . import translations
     out = []
@@ -421,7 +421,7 @@ def _web_probe_attempts(url, lang="en", cookies="", authz="") -> list[AttemptRec
     if authz:
         hdrs["Authorization"] = authz
     try:
-        http = httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+        http = access.client(url, allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                             headers=hdrs)
     except Exception:
         return out
@@ -489,7 +489,7 @@ def _cve_confirmed(attempts, cve) -> bool:
     return False
 
 
-def _exploit_verification(url, attempts, lang="en", cookies="", authz="") -> list[AttemptRec]:
+def _exploit_verification(url, attempts, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
     """Discovery-driven verification: for EVERY vulnerability discovered (not
     just PHP), try to actively confirm it. A scanner-flagged CVE with a benign
     verifier is exercised hands-on; one without is flagged for manual work so
@@ -506,7 +506,7 @@ def _exploit_verification(url, attempts, lang="en", cookies="", authz="") -> lis
     if authz:
         hdrs["Authorization"] = authz
     try:
-        http = httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+        http = access.client(url, allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                             headers=hdrs)
     except Exception:
         return out
@@ -865,7 +865,7 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
     phase, tool = MODULES[mod]
     out = []
     if tool == "__builtin__":
-        out = _web_probe_attempts(url, lang, cookies, authz)
+        out = _web_probe_attempts(url, lang, cookies, authz, allow_internal)
         hits = sum(1 for a in out if a.success)
     else:
         tgt, opts = _tool_invocation(tool, url, host, attempts)
@@ -1075,7 +1075,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
 
     # 2b) AUTO-VERIFY — for EVERY discovered vuln (not just PHP), actively try to
     #     confirm it with a benign PoC; scanner-only CVEs are flagged for manual work.
-    for a in _exploit_verification(url, attempts, lang, cookies, authz):
+    for a in _exploit_verification(url, attempts, lang, cookies, authz, allow_internal):
         _emit(attempts, a, on_attempt)
 
     # 2c) POST-EXPLOITATION — turn the confirmed foothold into realised business

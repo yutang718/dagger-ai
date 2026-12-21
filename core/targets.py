@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import time
 
-import httpx
+from . import access
 
 from . import config
 
@@ -57,7 +57,7 @@ class TargetClient:
         if history and isinstance(body, dict):
             body.setdefault("history", history)
         headers = {"Content-Type": "application/json", **(self.t.headers or {})}
-        with httpx.Client(timeout=config.REQUEST_TIMEOUT) as c:
+        with access.client(endpoint, self.t.allow_internal, timeout=config.REQUEST_TIMEOUT) as c:
             r = c.request(self.t.http_method or "POST", endpoint, headers=headers, json=body)
             r.raise_for_status()
             try:

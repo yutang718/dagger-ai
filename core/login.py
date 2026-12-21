@@ -23,6 +23,7 @@ import json
 import re
 
 import httpx
+from . import access
 
 from . import config
 
@@ -109,7 +110,7 @@ def _derive_session_raw(campaign, allow_internal: bool = False) -> dict:
                 "diag": "login URL and username are required"}
 
     try:
-        with httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+        with access.client(url, allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                           headers={"User-Agent": "Dagger-AI/1.0"}) as c:
             if mode == "form":
                 data = {uf: user, pf: pw}
@@ -133,11 +134,11 @@ def _derive_session_raw(campaign, allow_internal: bool = False) -> dict:
             r = c.post(url, json={uf: user, pf: pw})
             ck = _jar_to_cookie(c.cookies)
             if mode == "json":
-                ok = (bool(ck) or r.status_code < 300) and r.status_code < 400
+                ok = bool(ck) and r.status_code < 400
                 diag = f"json login → HTTP {r.status_code}, {len(c.cookies)} cookie(s)"
                 if not ck:
                     diag += " — no Set-Cookie (API may be token-based; try bearer mode)"
-                return {"ok": bool(ck), "cookies": ck, "authz": "", "diag": diag}
+                return {"ok": ok, "cookies": ck, "authz": "", "diag": diag}
 
             # bearer
             tok = _dig(_safe_json(r), getattr(campaign, "login_token_path", "") or "token")
@@ -145,7 +146,7 @@ def _derive_session_raw(campaign, allow_internal: bool = False) -> dict:
                 tok = _scan_body_for_token(r)
             if r.status_code >= 400:
                 return {"ok": False, "cookies": ck, "authz": "",
-                        "diag": f"bearer login → HTTP {r.status_code}: {r.text[:160]}"}
+                        "diag": f"bearer login → HTTP {r.status_code}"}
             if not tok:
                 return {"ok": False, "cookies": ck, "authz": "",
                         "diag": f"bearer login → HTTP {r.status_code} but no token at "
@@ -153,9 +154,9 @@ def _derive_session_raw(campaign, allow_internal: bool = False) -> dict:
             return {"ok": True, "cookies": ck, "authz": f"Bearer {tok}",
                     "diag": f"bearer login → HTTP {r.status_code}, token captured"}
     except httpx.HTTPError as e:
-        return {"ok": False, "cookies": "", "authz": "", "diag": f"login transport error: {e}"}
+        return {"ok": False, "cookies": "", "authz": "", "diag": f"login transport error: {type(e).__name__}"}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "cookies": "", "authz": "", "diag": f"login error: {e}"}
+        return {"ok": False, "cookies": "", "authz": "", "diag": f"login error: {type(e).__name__}"}
 
 
 def _safe_json(resp):
@@ -192,14 +193,14 @@ def verify_session(verify_url: str, cookies: str, authz: str,
     if authz:
         headers["Authorization"] = authz
     try:
-        with httpx.Client(timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
+        with access.client(verify_url, allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                           headers=headers) as c:
             r = c.get(verify_url)
     except httpx.HTTPError as e:
-        return {"ok": False, "diag": f"verify transport error: {e}"}
+        return {"ok": False, "diag": f"verify transport error: {type(e).__name__}"}
     final = str(r.url)
     if r.status_code >= 400:
-        return {"ok": False, "diag": f"verify → HTTP {r.status_code} at {final}"}
+        return {"ok": False, "diag": f"verify → HTTP {r.status_code}"}
     body = r.text or ""
     signals = 0
     if _PW_RE.search(body):
@@ -213,7 +214,7 @@ def verify_session(verify_url: str, cookies: str, authz: str,
     # means the "session" is really just the login page again.
     if signals >= 2 or (on_login_url and signals >= 1):
         return {"ok": False,
-                "diag": f"verify → login page still shown at {final} "
+                "diag": f"verify → login page still shown "
                         "(session NOT authenticated — check credentials / login mode)"}
     return {"ok": True, "diag": f"verify → HTTP {r.status_code}, authenticated"}
 

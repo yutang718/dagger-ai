@@ -59,11 +59,6 @@ _TITLE_CWE = [
 ]
 
 
-def _first_float(s) -> float | None:
-    m = re.search(r"\d+(?:\.\d+)?", str(s or ""))
-    return float(m.group(0)) if m else None
-
-
 def cwe_for(owasp: str, title: str, evidence: str = "") -> str:
     blob = f"{title} {evidence}".lower()
     for pat, cwe in _TITLE_CWE:
@@ -77,11 +72,21 @@ def enrich_finding(f: dict) -> dict:
     real tool-supplied values and falling back to severity band + CWE mapping.
     Returns the same dict for convenience."""
     sev = (f.get("severity") or "info").lower()
-    # CVSS: real score from the tool if present, else the band for the severity.
-    cvss = _first_float(f.get("cvss") or f.get("cvss_score"))
-    if not cvss:   # None or 0 (unscored / pre-scoring rows) → band for the severity
-        cvss = _CVSS_BAND.get(sev, 0.0)
-    f["cvss"] = round(float(cvss), 1)
+    raw = f.get("cvss")
+    if raw is None:
+        raw = f.get("cvss_score")
+    source = f.get("score_source", "actual")
+    try:
+        score = float(raw)
+    except (ValueError, TypeError, OverflowError):
+        score = -1
+    # A legacy zero was also the storage default for missing scores. A new
+    # explicit tool score of zero is valid and must survive a second read.
+    if (isinstance(raw, bool) or not 0 <= score <= 10
+            or (source != "actual" and score == 0)):
+        score, source = _CVSS_BAND.get(sev, 0.0), "estimated"
+    f["cvss"] = round(score, 1)
+    f["score_source"] = source if source in ("actual", "estimated") else "unknown"
     vec = str(f.get("cvss_vector") or f.get("cvss_metrics") or "").strip()
     f["cvss_vector"] = vec if vec.upper().startswith("CVSS:") else ""
     # CWE: real id from the tool if present, else mapped from class/title.

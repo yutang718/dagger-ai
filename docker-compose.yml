@@ -5,14 +5,23 @@ services:
     container_name: dagger-ai
     restart: unless-stopped
     ports:
-      - "8099:8000"
+      - "127.0.0.1:8099:8000"
     environment:
       DAGGER_ADMIN_USER: ${DAGGER_ADMIN_USER:-admin}
-      DAGGER_ADMIN_PASSWORD: ${DAGGER_ADMIN_PASSWORD:-Admin@12345}
-      DAGGER_SECRET_KEY: ${DAGGER_SECRET_KEY:-change-me-to-a-long-random-string}
+      DAGGER_ADMIN_PASSWORD: ${DAGGER_ADMIN_PASSWORD:?set admin password}
+      DAGGER_SECRET_KEY: ${DAGGER_SECRET_KEY:?set signing key}
+      DAGGER_MAX_CONCURRENT_RUNS: ${DAGGER_MAX_CONCURRENT_RUNS:-1}
+      DAGGER_MAX_QUEUED_RUNS: ${DAGGER_MAX_QUEUED_RUNS:-8}
       DAGGER_TOKEN_HOURS: ${DAGGER_TOKEN_HOURS:-12}
       DAGGER_REQUIRE_AUTHORIZATION: ${DAGGER_REQUIRE_AUTHORIZATION:-true}
       # Attacker/judge LLM — leave as 'offline' to run with no API key.
+      DAGGER_DATA_KEY: ${DAGGER_DATA_KEY:?set encryption key}
+      DAGGER_ATTACKER_API_VERSION: ${DAGGER_ATTACKER_API_VERSION:-}
+      DAGGER_JUDGE_PROVIDER: ${DAGGER_JUDGE_PROVIDER:-}
+      DAGGER_JUDGE_BASE_URL: ${DAGGER_JUDGE_BASE_URL:-}
+      DAGGER_JUDGE_MODEL: ${DAGGER_JUDGE_MODEL:-}
+      DAGGER_JUDGE_API_KEY: ${DAGGER_JUDGE_API_KEY:-}
+      DAGGER_JUDGE_API_VERSION: ${DAGGER_JUDGE_API_VERSION:-}
       DAGGER_ATTACKER_PROVIDER: ${DAGGER_ATTACKER_PROVIDER:-offline}
       DAGGER_ATTACKER_BASE_URL: ${DAGGER_ATTACKER_BASE_URL:-}
       DAGGER_ATTACKER_API_KEY: ${DAGGER_ATTACKER_API_KEY:-}
@@ -21,7 +30,7 @@ services:
       DAGGER_DEMO_WEB_URL: http://vulnerable-webapp:9010
       DAGGER_DEMO_HOST: vulnerable-webapp
       DAGGER_TOOL_RUNNER_URL: http://tool-runner:9020
-      DAGGER_TOOL_RUNNER_TOKEN: ${DAGGER_TOOL_RUNNER_TOKEN:-dagger-local-runner}
+      DAGGER_TOOL_RUNNER_TOKEN: ${DAGGER_TOOL_RUNNER_TOKEN:?set runner token}
     volumes:
       - ./data:/data
     networks:
@@ -41,7 +50,7 @@ services:
     container_name: dagger-tool-runner
     restart: unless-stopped
     environment:
-      TOOL_RUNNER_TOKEN: ${DAGGER_TOOL_RUNNER_TOKEN:-dagger-local-runner}
+      TOOL_RUNNER_TOKEN: ${DAGGER_TOOL_RUNNER_TOKEN:?set runner token}
     networks:
       - dagger-net     # internet: nuclei templates + authorized external targets
       - dagger-lab     # reach the bundled demo host

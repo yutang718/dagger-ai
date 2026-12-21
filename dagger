@@ -12,7 +12,7 @@ err(){  printf "${R}%s${N}\n" "$*" >&2; }
 usage(){ cat <<'U'
 Usage: ./dagger <command>
 
-  start        Build (if needed) and start the console + demo lab
+  start        Build (if needed) and start the console + tool runner
   stop         Stop containers (data in ./data is kept)
   restart      Restart containers
   rebuild      Rebuild images after code changes, then start (data kept)
@@ -26,10 +26,21 @@ U
 }
 
 start(){
-  [ -f .env ] || { cp .env.example .env; warn "Created .env from template — edit it to set a real password/secret."; }
+  if [ ! -f .env ]; then
+    (set -C; umask 077
+     while IFS= read -r line; do
+       case "$line" in
+         DAGGER_ADMIN_PASSWORD=|DAGGER_SECRET_KEY=|DAGGER_DATA_KEY=|DAGGER_TOOL_RUNNER_TOKEN=)
+           secret=$(openssl rand -hex 32) || exit 1
+           line="$line$secret";;
+       esac
+       printf '%s\n' "$line"
+     done < .env.example > .env)
+    info "Generated credentials in .env. Back up DAGGER_DATA_KEY separately."
+  fi
   docker compose up -d --build
   ok "Dagger-AI is up → http://localhost:8099"
-  info "Default login: admin / Admin@12345 (change it in .env)"
+  info "Use the admin credentials in .env"
 }
 stop(){ docker compose stop; ok "Stopped (data kept in ./data)"; }
 restart(){ docker compose restart; ok "Restarted"; }

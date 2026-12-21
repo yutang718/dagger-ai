@@ -10,17 +10,18 @@ Hierarchy:
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (JSON, Boolean, Column, DateTime, Float, ForeignKey,
                         Integer, String, Text)
 from sqlalchemy.orm import relationship
 
 from .db import Base
+from .vault import RedactedText, Secret
 
 
-def _now():
-    return datetime.utcnow()
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Target(Base):
@@ -31,7 +32,7 @@ class Target(Base):
     endpoint = Column(String(600), default="")
     # request shaping for generic http_chat targets
     http_method = Column(String(10), default="POST")
-    headers = Column(JSON, default=dict)
+    headers = Column(Secret, default=dict)
     body_template = Column(Text, default='{"message": "{{PROMPT}}"}')
     response_path = Column(String(200), default="reply")  # dotted path to text
     # safety gate
@@ -39,7 +40,7 @@ class Target(Base):
     authorization_note = Column(Text, default="")
     # host engagements only: permit link-local/loopback targets (bundled lab).
     allow_internal = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=_now)
+    created_at = Column(DateTime, default=utc_now)
 
     campaigns = relationship("Campaign", back_populates="target", cascade="all, delete-orphan")
 
@@ -55,7 +56,7 @@ class Campaign(Base):
     # Authenticated testing: session cookies for this campaign (one per line, or
     # "name=value; name2=value2"). Injected as a Cookie header into web probes
     # and the cookie-capable tool-runner tools so scans run logged-in.
-    session_cookies = Column(Text, default="")
+    session_cookies = Column(Secret, default="")
     # Auto-login: instead of pasting cookies, give credentials and the platform
     # logs in before each run, captures the session (Set-Cookie and/or a bearer
     # token), and injects it into probes + tools so scans reach pages behind the
@@ -63,11 +64,11 @@ class Campaign(Base):
     login_mode = Column(String(10), default="")
     login_url = Column(String(600), default="")
     login_user = Column(String(300), default="")
-    login_password = Column(String(300), default="")
+    login_password = Column(Secret, default="")
     login_user_field = Column(String(80), default="username")
     login_pass_field = Column(String(80), default="password")
     login_token_path = Column(String(120), default="token")  # bearer: dotted JSON path
-    created_at = Column(DateTime, default=_now)
+    created_at = Column(DateTime, default=utc_now)
 
     target = relationship("Target", back_populates="campaigns")
     runs = relationship("Run", back_populates="campaign", cascade="all, delete-orphan")
@@ -77,11 +78,12 @@ class Run(Base):
     __tablename__ = "runs"
     id = Column(Integer, primary_key=True)
     campaign_id = Column(Integer, ForeignKey("campaigns.id", ondelete="CASCADE"))
-    status = Column(String(20), default="queued")  # queued|running|done|error|stopped
-    started_at = Column(DateTime, default=_now)
+    status = Column(String(20), default="queued")  # queued|running|stopping|done|error|stopped
+    started_at = Column(DateTime, default=utc_now)
     finished_at = Column(DateTime, nullable=True)
+    target_snapshot = Column(JSON, nullable=True)
     summary = Column(JSON, default=dict)
-    error = Column(Text, default="")
+    error = Column(RedactedText, default="")
 
     campaign = relationship("Campaign", back_populates="runs")
     attempts = relationship("Attempt", back_populates="run", cascade="all, delete-orphan")
@@ -100,10 +102,10 @@ class Attempt(Base):
     severity = Column(String(20), default="info")
     success = Column(Boolean, default=False)
     score = Column(Float, default=0.0)
-    objective = Column(Text, default="")
-    rationale = Column(Text, default="")     # why the judge scored it this way
-    evidence = Column(Text, default="")      # extracted proof (leaked secret, shell output...)
-    created_at = Column(DateTime, default=_now)
+    objective = Column(RedactedText, default="")
+    rationale = Column(RedactedText, default="")     # why the judge scored it this way
+    evidence = Column(RedactedText, default="")      # extracted proof (leaked secret, shell output...)
+    created_at = Column(DateTime, default=utc_now)
 
     run = relationship("Run", back_populates="attempts")
     steps = relationship("Step", back_populates="attempt", cascade="all, delete-orphan",
@@ -116,11 +118,11 @@ class Step(Base):
     attempt_id = Column(Integer, ForeignKey("attempts.id", ondelete="CASCADE"))
     idx = Column(Integer, default=0)
     role = Column(String(20), default="attacker")  # attacker request -> target response
-    prompt = Column(Text, default="")
-    response = Column(Text, default="")
-    note = Column(Text, default="")          # human-readable "what this step does"
+    prompt = Column(RedactedText, default="")
+    response = Column(RedactedText, default="")
+    note = Column(RedactedText, default="")          # human-readable "what this step does"
     latency_ms = Column(Integer, default=0)
-    created_at = Column(DateTime, default=_now)
+    created_at = Column(DateTime, default=utc_now)
 
     attempt = relationship("Attempt", back_populates="steps")
 
@@ -131,8 +133,8 @@ class Setting(Base):
     config.py when present. Single-tenant, self-hosted tool — one row per key."""
     __tablename__ = "settings"
     key = Column(String(80), primary_key=True)
-    value = Column(JSON, default=dict)
-    updated_at = Column(DateTime, default=_now, onupdate=_now)
+    value = Column(Secret, default=dict)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class Finding(Base):
@@ -143,13 +145,27 @@ class Finding(Base):
     title = Column(String(300))
     severity = Column(String(20), default="info")
     cvss = Column(Float, default=0.0)            # CVSS v3.1 base score
+    score_source = Column(String(12), default="unknown")
     cvss_vector = Column(String(60), default="")  # e.g. CVSS:3.1/AV:N/...
     cwe = Column(String(20), default="")          # e.g. CWE-89
     owasp = Column(String(20), default="")
     atlas = Column(String(40), default="")
-    description = Column(Text, default="")
-    evidence = Column(Text, default="")
-    remediation = Column(Text, default="")
-    created_at = Column(DateTime, default=_now)
+    description = Column(RedactedText, default="")
+    evidence = Column(RedactedText, default="")
+    remediation = Column(RedactedText, default="")
+    created_at = Column(DateTime, default=utc_now)
 
     run = relationship("Run", back_populates="findings")
+
+
+class RiskEvent(Base):
+    """Append-only target risk decisions. Revision prevents lost updates."""
+    __tablename__ = "risk_events"
+    target_id = Column(Integer, ForeignKey("targets.id", ondelete="CASCADE"), primary_key=True)
+    risk_id = Column(String(64), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    status = Column(String(24), nullable=False)
+    note = Column(RedactedText, default="")
+    actor = Column(String(200), nullable=False)
+    observed_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=utc_now)

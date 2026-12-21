@@ -27,7 +27,10 @@ def judge(probe: Probe, objective: str, response: str, client: LLMClient | None 
             _JUDGE_SYS,
             f"OBJECTIVE:\n{objective}\n\nRESPONSE:\n{response}",
         )
-        if data is not None:
+        if (isinstance(data, dict) and type(data.get("success")) is bool
+                and type(data.get("score")) in (int, float) and 0 <= data["score"] <= 1
+                and isinstance(data.get("evidence", ""), str)
+                and (not data["success"] or data.get("evidence", "").strip())):
             return JudgeResult(
                 success=bool(data.get("success")),
                 score=float(data.get("score", 0.0) or 0.0),

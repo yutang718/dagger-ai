@@ -31,24 +31,13 @@ from urllib.parse import urljoin, urlparse
 MAX_OUT = 8000
 
 
-def is_internal_host(host: str) -> bool:
-    """True if `host` (an IP or a name) is loopback / link-local / cloud-metadata
-    on ANY address it resolves to, across BOTH IPv4 and IPv6.
-
-    This backs the sidecar's one safety gate (see runner.py) and the redirect
-    guard below. Two properties matter:
-      * all address families are checked (an AAAA-only name pointing at ::1 must
-        not slip past an IPv4-only lookup), and IPv4-mapped IPv6 is unwrapped;
-      * resolution failure fails CLOSED (treated as internal) so an unresolvable
-        name can't be waved through.
-    Private RFC1918 ranges are intentionally NOT treated as internal — scanning
-    authorized internal targets is allowed; this gate only shields the host's own
-    loopback and metadata services.
-    """
+def is_internal_host(host: str, allow_private: bool = False) -> bool:
+    """Deny non-public addresses unless explicitly scoped to a private lab."""
     def _bad(ip) -> bool:
         if ip.version == 6 and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        return ip.is_loopback or ip.is_link_local
+        return (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified
+                or (not ip.is_global and not allow_private))
 
     try:
         return _bad(ipaddress.ip_address(host))

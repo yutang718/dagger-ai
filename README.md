@@ -109,8 +109,125 @@ cd dagger-ai
 ./dagger start
 ```
 
-Open **http://localhost:8099** → sign in with `admin` / `Admin@12345`
-(change these in `.env`).
+Open **http://localhost:8099** and sign in with the credentials in `.env`.
+On a fresh install, `./dagger start` uses OpenSSL to generate distinct random
+credentials and writes `.env` with owner-only permissions. It never replaces an
+existing file. The local console binds to loopback.
+
+### Upgrading existing installations
+
+1. Stop the previous version and back up the entire data directory, including WAL
+   files. Protect the backup and existing snapshots as plaintext secrets.
+2. In the existing `.env`, set a unique `DAGGER_ADMIN_PASSWORD` (14+ characters)
+   and a random `DAGGER_SECRET_KEY` (32+ characters). Local Compose also requires
+   a random `DAGGER_TOOL_RUNNER_TOKEN`. Replace all example values.
+3. Set **DAGGER_DATA_KEY** once to a separate 64-character hex string. Run
+   `openssl rand -hex 32` separately for each new secret. Keep the data key in a
+   password manager separate from the database. Losing or replacing it prevents
+   recovery of encrypted configuration. Protect the file with `chmod 600 .env`.
+4. Rebuild and start. The first startup takes a verified SQLite snapshot before
+   encrypting existing target headers, campaign passwords, cookies and settings.
+   Migration does not scrub older snapshots, free pages or historical reports.
+   Review saved API keys against their intended provider before use. To roll back,
+   restore the matching pre-upgrade database and application together.
+5. Target login and redirect requests must stay on the same HTTP(S) origin.
+   Private addresses are restricted to the bundled lab. Changing a target URL
+   revokes authorization and clears stored target and campaign credentials.
+   A failed configured login stops the run. Cross-origin SSO is unsupported.
+
+### Reports and risk decisions
+
+Open **Reports** from the navigation, a target or a run. Each scope can be
+printed or exported as JSON, Markdown or SARIF. Table filters affect the screen
+only. The report API and downloads accept the same query parameters.
+
+| Scope | Query on `/api/targets/{id}/report` or `report.{json,md,sarif}` |
+| --- | --- |
+| Historical summary | No parameters. One entry per risk with its most recent observation. |
+| Single assessment | `?run_id=23`. Interrupted runs are marked partial. |
+| Comparison | `?baseline_id=12&run_id=23`. Both must be completed runs of the same target and endpoint. |
+
+Comparison totals refer to the later run. New and persistent observations are
+listed there. Risks absent from the later run appear separately under
+`comparison.not_seen`. Absence never closes a risk. Coverage can change even
+when a campaign ID stays the same.
+
+Matching uses target, endpoint, normalized title, OWASP category and, when
+available, the first evidence URL's host, path and query parameter names.
+Matching is heuristic. Different titles can split an issue and identical
+titles without location information can combine distinct issues. Review
+individual observations before closing a risk. Pre-upgrade target details are
+inferred and flagged. The report reflects retained data, not an immutable
+archive. Export before deleting a target or campaign.
+
+Select a finding to see prior observations, decision history and the current
+status. Current decisions apply across reports. Unreviewed, confirmed, in
+remediation and reopened risks count toward the active total. Fixed, verified,
+accepted and false positive require a note. Verification follows a fix. A
+new observation after fixing or verifying reopens the risk. Concurrent edits
+return HTTP 409 so a stale view cannot overwrite another decision.
+
+Scores are tagged `actual` for a numeric tool-supplied score (including zero),
+`estimated` for a severity-band estimate, or `unknown` for a historical score
+with no reliable provenance. Tool scores are not independently verified.
+
+### Run limits and stopping
+
+Run the console with **one application process per database**. The scheduler
+is local to that process. Both Compose configurations use the same limits.
+
+| Variable | Default | Range |
+| --- | ---: | ---: |
+| `DAGGER_MAX_CONCURRENT_RUNS` | 1 | 1–4 |
+| `DAGGER_MAX_QUEUED_RUNS` | 8 | 0–40 |
+
+Limits apply to entire runs. Waiting runs start in submission order. At capacity
+the API returns HTTP 429 without creating a run. Stop a queued run to release
+its slot immediately. A running job stays in `stopping` until the worker exits.
+An in-flight request or external process may continue until completion or timeout.
+Stopping again is safe. A restart marks interrupted work as stopped and does
+not replay it. Stop all live runs before deleting their campaign or target.
+
+The run detail API still returns full history. It fetches steps in one query
+and orders them within each attempt. The console polls again 1.5 seconds after
+a response, stops on a terminal status and ignores responses after navigation.
+
+Offline regression checks (Python 3.12 with requirements and pytest, plus Node):
+
+```sh
+python -m pytest tests/test_lifecycle.py tests/test_security.py tests/test_reports.py tests/test_routes.py
+node --experimental-vm-modules --test tests/polling.cjs
+# With jsdom 26 available
+node --experimental-vm-modules --test tests/navigation.cjs tests/reports_ui.cjs tests/settings_ui.cjs
+```
+
+### Console and API modules
+
+The server entry remains `core.main:app`. Application lifespan, static files
+and errors live in `core/main.py`. The seven route groups in `core/api/` share
+one scheduler from `runtime.py`. Add new routes to their domain router.
+
+The browser loads `web/app.js` as a native ES module. It registers views with
+`navigation.js` and sets up sign-in and preferences. Each screen imports its
+dependencies directly. Keep shared utilities independent of screen modules.
+The existing translation, theme and graph scripts load before the entry
+module. No frontend build or Node runtime is required to serve the console.
+The Node flag above enables the isolated VM used in UI tests only.
+
+### Model settings
+
+In Settings, configure Attacker and choose whether Judge follows it, uses its
+own provider or uses offline rules. Judge evaluates LLM responses only. Save
+before testing each connection. Provider or endpoint changes require replacing
+or explicitly clearing a saved key. Restoring defaults removes the selected
+role's console override, including its saved key.
+
+Both Compose files pass through `DAGGER_JUDGE_PROVIDER`, `DAGGER_JUDGE_BASE_URL`,
+`DAGGER_JUDGE_MODEL`, `DAGGER_JUDGE_API_KEY` and `DAGGER_JUDGE_API_VERSION`.
+With no overrides, Judge follows Attacker. A model-only environment override
+shares its deployment. For an independent provider set the full configuration,
+including its own credentials. The settings API accepts `?role=judge` or
+`?role=attacker` (default) on GET, PUT, DELETE and the connection test.
 
 ### Try it safely (bundled, isolated, pre-authorized lab targets)
 
@@ -159,7 +276,7 @@ DAGGER_ATTACKER_MODEL=gpt-4o-mini
 ## Management
 
 ```bash
-./dagger start      # build + start (console + demo lab)
+./dagger start      # build + start (console + runner)
 ./dagger stop       # stop (data kept in ./data)
 ./dagger rebuild    # after code changes
 ./dagger logs       # tail logs

@@ -29,10 +29,10 @@ DB_PATH = DATA_DIR / "dagger.db"
 SNAPSHOT_DIR = DATA_DIR / "snapshots"
 
 # --- auth ----------------------------------------------------------------
-SECRET_KEY = _env("DAGGER_SECRET_KEY", default="change-me-to-a-long-random-string")
+SECRET_KEY = _env("DAGGER_SECRET_KEY", default="")
 TOKEN_HOURS = int(_env("DAGGER_TOKEN_HOURS", default="12"))
 ADMIN_USER = _env("DAGGER_ADMIN_USER", default="admin")
-ADMIN_PASSWORD = _env("DAGGER_ADMIN_PASSWORD", default="Admin@12345")
+ADMIN_PASSWORD = _env("DAGGER_ADMIN_PASSWORD", default="")
 
 # --- attacker / judge LLM ------------------------------------------------
 # Dagger-AI uses an LLM to *generate and mutate* adversarial prompts and to
@@ -48,7 +48,7 @@ ATTACKER_API_VERSION = _env("DAGGER_ATTACKER_API_VERSION", default="")
 
 # Optional SEPARATE judge LLM (PyRIT keeps attacker and judge apart so the model
 # that produced an attack never scores its own success). Each field falls back to
-# the attacker's when unset, so a judge is configured only by what you override.
+# the attacker's only in follow mode or for model-only environment overrides.
 JUDGE_PROVIDER = _env("DAGGER_JUDGE_PROVIDER", default="")
 JUDGE_BASE_URL = _env("DAGGER_JUDGE_BASE_URL", default="")
 JUDGE_API_KEY = _env("DAGGER_JUDGE_API_KEY", default="")
@@ -105,4 +105,20 @@ MAX_TOOL_STEPS = int(_env("DAGGER_MAX_TOOL_STEPS", default="12"))
 # recon phase wall-clock sharply without adding host load of concern.
 PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
+
+DATA_KEY = _env("DAGGER_DATA_KEY")
+
+
+def validate_security():
+    if (not ADMIN_USER or len(ADMIN_PASSWORD) < 14 or ADMIN_PASSWORD == "use-a-long-unique-password"
+            or len(SECRET_KEY) < 32 or SECRET_KEY in {"change-me-to-a-long-random-string",
+                                                    "paste-a-64-char-random-hex-string-here"}
+            or SECRET_KEY == DATA_KEY or ADMIN_PASSWORD in {SECRET_KEY, DATA_KEY}
+            or len(DATA_KEY) != 64 or DATA_KEY == "0" * 64
+            or TOOL_RUNNER_TOKEN == "dagger-local-runner"):
+        raise RuntimeError("Replace default credentials and set a separate DAGGER_DATA_KEY. See README.")
+
+# Bound both running work and waiting submissions in this single-process app.
+MAX_CONCURRENT_RUNS = max(1, min(4, int(_env("DAGGER_MAX_CONCURRENT_RUNS", default="1"))))
+MAX_QUEUED_RUNS = max(0, min(40, int(_env("DAGGER_MAX_QUEUED_RUNS", default="8"))))

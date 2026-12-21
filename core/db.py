@@ -4,7 +4,8 @@ survives container rebuilds, and a snapshot is taken before schema work.
 """
 from __future__ import annotations
 
-import shutil
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 
 from sqlalchemy import create_engine, event
@@ -12,13 +13,10 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 from . import config
 
-config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-config.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
-
 engine = create_engine(
     f"sqlite:///{config.DB_PATH}",
     connect_args={"check_same_thread": False},
-    future=True,
+    future=True, hide_parameters=True,
 )
 
 
@@ -39,12 +37,18 @@ def snapshot(tag: str = "startup") -> None:
     """Copy the DB file before structural changes; keep the most recent 20."""
     if not config.DB_PATH.exists():
         return
-    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     dst = config.SNAPSHOT_DIR / f"dagger-{ts}-{tag}.db"
+    tmp = dst.with_suffix(".tmp")
     try:
-        shutil.copy2(config.DB_PATH, dst)
-    except OSError:
-        return
+        tmp.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(config.DB_PATH)) as src, closing(sqlite3.connect(tmp)) as out:
+            src.backup(out)
+            if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("Database backup failed integrity check")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
     snaps = sorted(config.SNAPSHOT_DIR.glob("dagger-*.db"))
     for old in snaps[:-20]:
         old.unlink(missing_ok=True)
@@ -66,7 +70,9 @@ _ADDITIVE = {
         ("login_pass_field", "VARCHAR(80) DEFAULT 'password'"),
         ("login_token_path", "VARCHAR(120) DEFAULT 'token'"),
     ],
+    "runs": [("target_snapshot", "JSON")],
     "findings": [
+        ("score_source", "VARCHAR(12) DEFAULT 'unknown'"),
         ("cvss", "FLOAT DEFAULT 0"),
         ("cvss_vector", "VARCHAR(60) DEFAULT ''"),
         ("cwe", "VARCHAR(20) DEFAULT ''"),
@@ -85,10 +91,17 @@ def _migrate(conn):
 
 def init_db() -> None:
     from . import models  # noqa: F401  (register mappers)
+    from . import vault
+    vault.cipher()
+    config.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     snapshot("startup")
     Base.metadata.create_all(engine)
     with engine.begin() as conn:
         _migrate(conn)
+        vault.migrate(conn)
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_attempts_run ON attempts(run_id)")
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_steps_attempt_idx ON steps(attempt_id, idx)")
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_findings_run ON findings(run_id)")
 
 
 def get_session():
