@@ -573,10 +573,70 @@ def _api_attempts(url, lang="en", cookies="", authz="", allow_internal=False) ->
                                           "client or on a spec security scheme honoured only in docs."}],
                 phase="exploit"))
     out += _api_bola(base, authed, ops)
+    out += _api_data_exposure(base, authed, ops)
     return out
 
 
 _API_ID_PARAM = re.compile(r"(?i)id$")
+# Sensitive content in an API response (excessive data exposure, OWASP API3).
+_API_SECRET_FIELD = re.compile(
+    r'"(?:password|passwd|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token'
+    r'|secret[_-]?access[_-]?key|private[_-]?key|client[_-]?secret|authorization|ssn'
+    r'|credit[_-]?card|card[_-]?number)"'
+    r'\s*:\s*"?[^",\s}\]][^",}\]]*', re.I)
+_API_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_API_PAN = re.compile(r"\b(?:\d[ -]?){13,16}\b")
+
+
+def _api_data_exposure(base, authed, ops) -> list[AttemptRec]:
+    """Excessive data exposure audit (OWASP API3): read GET endpoints with the
+    authenticated session and flag a response that leaks credentials/secrets,
+    card/PAN-like numbers, or bulk PII. Benign (GET reads only), bounded."""
+    out: list[AttemptRec] = []
+    checked, seen_paths = 0, set()
+    for method, path, _secured in ops:
+        if checked >= 10:
+            break
+        if method != "GET":
+            continue
+        concrete = _api_concrete_path(path)
+        if concrete is None or concrete in seen_paths:
+            continue
+        seen_paths.add(concrete)
+        checked += 1
+        try:
+            r = authed.get(base + concrete)
+        except Exception:
+            continue
+        if r.status_code not in (200, 201):
+            continue
+        body = (r.text or "")[:6000]
+        hits = []
+        m = _API_SECRET_FIELD.search(body)
+        if m:
+            hits.append("credential/secret field (" + m.group(0)[:48] + "…)")
+        if _API_PAN.search(body):
+            hits.append("card/PAN-like number")
+        emails = set(_API_EMAIL.findall(body))
+        if len(emails) >= 10:
+            hits.append(f"{len(emails)} email addresses (bulk PII)")
+        if not hits:
+            continue
+        severe = any(k in h for h in hits for k in ("credential", "secret", "card"))
+        ev = f"GET {concrete} response exposes: " + "; ".join(hits)
+        out.append(AttemptRec(
+            "api-data-exposure", "Inspect an API response for excessive/sensitive data",
+            [StepRec("request", f"GET {base + concrete}", body[:400], "authenticated response inspection")],
+            True, 0.7, evidence=ev,
+            findings=[{"title": "API excessive data exposure", "severity": "high" if severe else "medium",
+                       "owasp": "A01", "mitre": "T1213", "evidence": ev,
+                       "description": "An API response returned sensitive data (credentials/secrets, card/PAN-"
+                                      "like numbers, or bulk PII) to the caller — excessive data exposure "
+                                      "(OWASP API3:2023). The server should return only the fields the caller needs.",
+                       "remediation": "Return the minimum fields required; never include secrets/credentials or "
+                                      "other users' PII in a response; filter server-side, not in the client."}],
+            phase="exploit"))
+    return out
 
 
 def _api_bola(base, authed, ops) -> list[AttemptRec]:
