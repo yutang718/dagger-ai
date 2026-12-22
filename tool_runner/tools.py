@@ -175,6 +175,25 @@ SENSITIVE_PATHS = (".git", ".env", "backup", "admin", "config", "wp-admin", "php
 
 
 # ---------------------------------------------------------------- nmap (recon)
+# Rate / stealth profile (passed per-run in options["profile"]): tune how fast
+# and loud a scan is. "safe" is low-and-slow for fragile / production targets,
+# "aggressive" trades noise for speed, "normal" is the balanced default.
+_PROFILE_ARGS = {
+    "naabu":  {"safe": ["-rate", "150"], "normal": ["-rate", "1000"], "aggressive": ["-rate", "2500"]},
+    "ffuf":   {"safe": ["-t", "10", "-rate", "25"], "normal": [], "aggressive": ["-t", "80"]},
+    "nuclei": {"safe": ["-c", "10", "-rl", "40"], "normal": [], "aggressive": ["-c", "50", "-rl", "300"]},
+}
+
+
+def _profile(options):
+    p = str((options or {}).get("profile", "normal")).lower()
+    return p if p in ("safe", "normal", "aggressive") else "normal"
+
+
+def _profile_args(tool, options):
+    return list(_PROFILE_ARGS.get(tool, {}).get(_profile(options), []))
+
+
 def nmap(target, options=None, timeout=240):
     if not _which("nmap"):
         return _result("nmap", "nmap", available=False)
@@ -184,7 +203,8 @@ def nmap(target, options=None, timeout=240):
     ports = (options or {}).get("ports") or []
     spec = ",".join(str(int(p)) for p in ports if str(p).strip().isdigit() and 0 < int(p) < 65536)
     port_args = ["-p", spec] if spec else ["--top-ports", "200"]
-    cmd = ["nmap", "-sT", "-sV", "-Pn", "-T4"] + port_args + ["-oX", "-", target]
+    timing = "-T2" if _profile(options) == "safe" else "-T4"   # low-and-slow when safe
+    cmd = ["nmap", "-sT", "-sV", "-Pn", timing] + port_args + ["-oX", "-", target]
     rc, out, ms, err = _run(cmd, timeout)
     obs, findings = [], []
     try:
@@ -253,8 +273,8 @@ def nuclei(target, options=None, timeout=600):
     # -duc (disable update check): templates are baked into the image and
     # refreshed by the runner's startup git-pull, so the per-scan update check —
     # whose HTTP body read times out on slow networks — must not run here.
-    cmd = ["nuclei"] + src + ["-jsonl", "-silent", "-no-color", "-duc",
-                              "-severity", sev] + _cookie_args("nuclei", options)
+    cmd = (["nuclei"] + src + ["-jsonl", "-silent", "-no-color", "-duc", "-severity", sev]
+           + _profile_args("nuclei", options) + _cookie_args("nuclei", options))
     try:
         rc, out, ms, err = _run(cmd, timeout)
     finally:
@@ -328,8 +348,9 @@ def ffuf(target, options=None, timeout=240):
     # Soft-404 / catch-all baseline (a random path) + ffuf's own auto-calibration.
     base_code, base_len = _catch_all_baseline(target, options)
     catch_all = base_code in (200, 201, 204, 301, 302, 307, 401, 403)
-    cmd = ["ffuf", "-u", base, "-w", wordlist, "-mc", "200,204,301,302,307,401,403",
-           "-ac", "-of", "json", "-o", "/dev/stdout", "-s"] + _cookie_args("ffuf", options)
+    cmd = (["ffuf", "-u", base, "-w", wordlist, "-mc", "200,204,301,302,307,401,403",
+            "-ac", "-of", "json", "-o", "/dev/stdout", "-s"]
+           + _profile_args("ffuf", options) + _cookie_args("ffuf", options))
     rc, out, ms, err = _run(cmd, timeout)
     findings, obs = [], []
     suppressed = 0
@@ -896,7 +917,8 @@ def naabu(target, options=None, timeout=240):
     if not _which("naabu"):
         return _result("naabu", "naabu", available=False)
     host = _host_only(target).split(":")[0]   # naabu wants a host/IP, not a URL
-    cmd = ["naabu", "-host", host, "-silent", "-json", "-top-ports", "1000", "-rate", "1000"]
+    cmd = (["naabu", "-host", host, "-silent", "-json", "-top-ports", "1000"]
+           + _profile_args("naabu", options))
     rc, out, ms, err = _run(cmd, timeout)
     ports = []
     for line in (out or "").splitlines():

@@ -92,6 +92,11 @@ REQUIRE_AUTHORIZATION = _bool("DAGGER_REQUIRE_AUTHORIZATION", default=True)
 # engine. Anything above the ceiling is skipped and recorded as policy-gated.
 MAX_ACTION_TIER = _env("DAGGER_MAX_ACTION_TIER", default="exploit").strip().lower()
 
+# Rate / stealth profile for active scans: "safe" (low-and-slow, for fragile or
+# production targets), "normal" (balanced default), or "aggressive" (louder, for
+# speed). Tunes nmap timing and naabu/ffuf/nuclei rate/concurrency.
+SCAN_PROFILE = _env("DAGGER_SCAN_PROFILE", default="normal").strip().lower()
+
 # Hard cap so an operator cannot accidentally launch an unbounded campaign.
 MAX_TURNS = int(_env("DAGGER_MAX_TURNS", default="8"))
 MAX_ATTEMPTS = int(_env("DAGGER_MAX_ATTEMPTS", default="60"))

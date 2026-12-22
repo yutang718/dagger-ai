@@ -204,6 +204,10 @@ def _gated_run(tool, *args, **kwargs):
                 "stdout": "", "findings": [], "duration_ms": 0, "gated": True,
                 "observations": [f"policy-gated: '{tool}' is action tier '{tier}', "
                                  f"this run's ceiling is '{maxt}' — not executed"]}
+    # Apply the engagement's rate/stealth profile to every tool run.
+    opts = dict(kwargs.get("options") or {})
+    opts.setdefault("profile", config.SCAN_PROFILE)
+    kwargs["options"] = opts
     runner = tools_client.run
     return runner(tool, *args, **kwargs)
 
