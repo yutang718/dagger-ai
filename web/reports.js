@@ -110,8 +110,8 @@ function renderReport(rep,query){
     $("#risk-rows").innerHTML=rows.length?`<table><thead><tr>
       <th>${t("report.findings")}</th><th>${R("score")}</th>${c?`<th>${R("change")}</th>`:""}
       <th>${R("state")}</th><th>${R("observed")}</th></tr></thead>
-      <tbody>${rows.map((f,i)=>`<tr class="rowlink" data-risk="${i}">
-        <td><button class="risk-link">${esc(f.title)}</button><div>${esc(sevLabel(f.severity))} · ${esc(f.cwe||f.owasp||f.id)}</div></td>
+      <tbody>${rows.map((f,i)=>`<tr class="rowlink sev-row-${esc(f.severity)}" data-risk="${i}">
+        <td><button class="risk-link">${esc(f.title)}</button><div class="risk-sub"><span class="badge sev-${esc(f.severity)}">${esc(sevLabel(f.severity))}</span> · ${esc(f.cwe||f.owasp||f.id)}</div></td>
         <td>${f.baseline&&f.change==="persistent"?cvssChip(f.baseline)+" → ":""}${cvssChip(f)}</td>
         ${c?`<td><span class="risk-change ${f.change}">${R(f.change)}</span></td>`:""}
         <td><span class="tag">${R(f.status)}</span></td>

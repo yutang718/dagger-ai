@@ -35,6 +35,18 @@ async def invalid_request(request, exc):
     return JSONResponse({"detail": "Invalid request fields"}, status_code=422)
 
 
+@app.middleware("http")
+async def _revalidate_static(request, call_next):
+    """The console is a set of ES modules imported without a version query, so a
+    browser can hold a stale module across a deploy and show an out-of-date UI.
+    Ask the browser to revalidate the shell + static assets every load — ETag /
+    Last-Modified still answer 304 when nothing changed, so it stays cheap."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 for group in (console, preferences, targets, reports, campaigns, runs, dashboard):
     app.include_router(group.router)
 

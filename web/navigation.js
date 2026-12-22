@@ -18,7 +18,12 @@ function show(view) {
   // (no empty flash). Progressive enhancement: unsupported or reduced-motion →
   // immediate update. Nav chrome stays outside the transition (updates instantly).
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (document.startViewTransition && !reduce) document.startViewTransition(render);
+  // Only transition when the page is actually visible: startViewTransition throws
+  // "Document hidden" on a backgrounded page (e.g. a preview pane), which would
+  // abort the render and leave a blank view. Fall back to an immediate render
+  // when hidden, unsupported, reduced-motion, or if the transition throws.
+  const canVT = document.startViewTransition && !reduce && document.visibilityState !== "hidden";
+  if (canVT) { try { document.startViewTransition(render); } catch { render(); } }
   else render();
 }
 
