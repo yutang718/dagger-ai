@@ -44,6 +44,21 @@ _CRED_DEFAULT = re.compile(r"credentials?\s+accepted:\s*([^\s:]{1,64}):(\S{0,128
 _CRED_HYDRA = re.compile(r"\b([a-z][a-z0-9+.\-]*)://([^\s/:]+):(\d{1,5})\s+([^\s:]{1,64}):(\S*)", re.I)
 _SECRET_TOKEN = re.compile(r"(sk-[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{12,}|gh[pousr]_[A-Za-z0-9]{20,}"
                            r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,})")
+# CHAINING — credentials inside content a vuln exposed (LFI/traversal config
+# reads, SSRF cloud-metadata, a leaked .env or DSN, a verbose error). A
+# connection string "scheme://user:pass@host[:port]" carries a user+password
+# together; a cloud metadata document exposes an STS secret key. These become
+# credentials the spray step can then reuse — one finding feeding the next.
+_CONN_STRING = re.compile(
+    r"\b([a-z][a-z0-9+.\-]{1,15})://([^\s:/@]{1,64}):([^\s/@]{1,128})@([a-z0-9.\-]{1,255})(?::(\d{1,5}))?", re.I)
+# Schemes that denote a service worth reusing a credential on (not web pages).
+_CONN_SERVICE_SCHEMES = {
+    "mysql", "mariadb", "postgres", "postgresql", "mongodb", "mongodb+srv", "redis",
+    "rediss", "amqp", "amqps", "ftp", "ftps", "sftp", "ssh", "mssql", "sqlserver",
+    "jdbc", "oracle", "ldap", "ldaps", "smb", "cifs", "rabbitmq", "memcached", "db2",
+}
+_CLOUD_SECRET = re.compile(
+    r'"?(?:aws_)?secret[_a-z]*access[_a-z]*key"?\s*[:=]\s*"?([A-Za-z0-9/+=]{16,80})', re.I)
 
 
 @dataclass
@@ -158,6 +173,12 @@ class WorldModel:
             self._add_cred(c)
         for tok in _SECRET_TOKEN.findall(line):
             self._add_cred(Credential("", tok, source="secret-scan", kind="token"))
+        # Chaining: credentials inside content a vuln exposed.
+        for scheme, u, pw, _h, _port in _CONN_STRING.findall(line):
+            if scheme.lower() in _CONN_SERVICE_SCHEMES:
+                self._add_cred(Credential(u, pw, source="config-leak"))
+        for key in _CLOUD_SECRET.findall(line):
+            self._add_cred(Credential("", key, source="config-leak", kind="token"))
 
     def _add_cred(self, cred: Credential):
         cur = self.credentials.get(cred.key)
