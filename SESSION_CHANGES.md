@@ -1,7 +1,7 @@
 # Dagger-AI 本轮演进变更说明
 
-> 范围:`017d4f8`(会话起点)→ `60c953e`(当前 `main`)。所有改动已提交并推送到 `origin/main`。
-> 本文件未提交,供评审 / 发布说明使用。
+> 范围:`017d4f8`(会话起点)→ `b2c3c25`(当前 `main`)。所有改动已提交并推送到 `origin/main`。
+> 供评审 / 发布说明使用。
 
 ## 概览
 
@@ -83,9 +83,23 @@
 - **自治 UI**:动作档位 / 限速档的 per-campaign 选择(当前经环境变量全局设定)。
 - **模型**:按角色路由(机械步用便宜模型、judge 用前沿模型);规划器喂世界模型而非散文;隐私——自托管避免目标数据出域。
 
-## 10. 提交清单(本助手会话,15 个)
+## 10. UI/UX 评审与改进(本会话后续)
+
+对控制台做了一次**实景 review**(登录后逐视图:仪表盘 / 报告 / 运行 / 运行详情 kill-chain)。结论:前端本就成熟(设计 token、3 主题、View Transitions、content-visibility、语义色系、垂直 kill-chain 时间线、实时监控),无明显硬伤,改进属精炼级。落地 4 项,其中一项是 review 中实测发现的真实 bug:
+
+- **发现表按严重度可扫读**([web/reports.js](web/reports.js) + [web/styles.css](web/styles.css)):行加彩色严重度徽章 + 按严重度着色的左边缘;此前严重度只藏在小灰字里,无法一眼区分 critical/high/medium。
+- **视图白屏 bug 修复**([web/navigation.js](web/navigation.js)):页面处于后台(如预览窗格)时 `startViewTransition` 抛 `Document hidden`,使渲染回调中止、主区白屏;现加 `visibilityState` 判断 + try/catch,隐藏/不支持/抛错时直接渲染。
+- **「更新后前端不刷新」修复**([core/main.py](core/main.py)):控制台是无版本查询的 ES 模块,浏览器会跨部署缓存成旧 UI;中间件给 `/` 与 `/static` 下发 `Cache-Control: no-cache`(仍走 ETag/304,304 时成本不变)。
+- **kill-chain 降噪**([web/graph.js](web/graph.js) + [web/styles.css](web/styles.css)):CLEAN 步骤淡出(opacity .55)并隐去重复的 "clean" 文字,FINDING 卡用严重度色描边 + 淡色底 + 内发光突出,视线直达真正的发现。
+
+> 注:带 `?v` 的 `<script>`/`<link>`(graph.js、styles.css、kill-chain 降噪)改动即时生效并已实景验证;无版本号的 ES 模块(reports.js、navigation.js)在 no-cache 头生效前被浏览器缓存者,需硬刷新一次,之后部署即时刷新。
+
+## 11. 提交清单(本助手会话,18 个)
 
 ```
+b2c3c25 docs: add session change summary
+0692bf9 feat(ui): de-noise the kill-chain graph — findings pop, clean steps recede
+09c05d9 fix(ui): findings scannability + view-transition blank-screen + no-cache deploy
 60c953e feat(operator): API excessive-data-exposure audit (OWASP API3)
 a6813e6 feat(operator): API BOLA/IDOR audit (OWASP API1)
 11bff5a feat(operator): API pentest — OpenAPI discovery, surface, unauth audit
