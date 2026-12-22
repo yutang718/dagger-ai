@@ -192,6 +192,22 @@ def _evidence_digest(attempts, host="", lang="en", cap=9000) -> str:
     return ("\n".join(lines) or "(no notable evidence yet)")[:cap]
 
 
+def _gated_run(tool, *args, **kwargs):
+    """Run a tool-runner tool, unless its action tier exceeds the engagement's
+    policy ceiling (core/policy.py) — then skip it and return a 'policy-gated'
+    result, so the step is visible in the report without being executed."""
+    from . import policy
+    tier = policy.tool_tier(tool)
+    maxt = policy.max_tier()
+    if not policy.allowed(tier, maxt):
+        return {"tool": tool, "available": True, "command": f"{tool} (policy-gated)",
+                "stdout": "", "findings": [], "duration_ms": 0, "gated": True,
+                "observations": [f"policy-gated: '{tool}' is action tier '{tier}', "
+                                 f"this run's ceiling is '{maxt}' — not executed"]}
+    runner = tools_client.run
+    return runner(tool, *args, **kwargs)
+
+
 def _tool_invocation(tool: str, url: str, host: str, attempts=None):
     """(target, options) for a tool: host-oriented tools get the bare host,
     searchsploit gets service/version terms gathered from prior attempts, and
@@ -354,7 +370,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
                 _emit(attempts, a, on_attempt)
             continue
         tgt, opts = _tool_invocation(tool, url, host, attempts)
-        res = tools_client.run(tool, tgt, options=opts, allow_internal=allow_internal,
+        res = _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
                                cookies=cookies, auth_header=authz)
         _emit(attempts, _attempt_from_tool(mod, phase, res, lang), on_attempt)
         if tool == "jsendpoints":   # scan the discovered backend surface
@@ -514,16 +530,23 @@ def _credential_propagation(host, attempts, allow_internal, lang="en") -> list[A
     Bounded: capped services, and hydra itself stays low-parallelism / stop-on-
     first-hit, so this is a reuse check, not a cracker."""
     from .world import WorldModel
+    from . import policy
     wm = WorldModel.from_attempts(attempts, host)
     sprays = wm.untried_sprays()
     if not sprays:
         return []
+    if not policy.allowed("exploit", policy.max_tier()):
+        res = {"tool": "hydra", "available": True, "gated": True, "findings": [], "stdout": "",
+               "command": "credential spray (policy-gated)", "duration_ms": 0,
+               "observations": [f"policy-gated: credential spray needs the 'exploit' tier; this "
+                                f"run's ceiling is '{policy.max_tier()}' — {len(sprays)} spray(s) withheld"]}
+        return [_attempt_from_tool("lateral_credspray", "exploit", res, lang)]
     by_service: dict[tuple, list] = {}
     for cred, svc in sprays:
         by_service.setdefault((svc.host, svc.port, svc.name), []).append([cred.username, cred.secret])
     out: list[AttemptRec] = []
     for (shost, port, _name), creds in list(by_service.items())[:5]:
-        res = tools_client.run("hydra", shost or host,
+        res = _gated_run("hydra", shost or host,
                                options={"port": port, "credentials": creds[:60]},
                                allow_internal=allow_internal)
         _annotate_attack_path(res, wm, lang)
@@ -559,10 +582,17 @@ def _exploit_verification(url, attempts, lang="en", cookies="", authz="", allow_
     verifier is exercised hands-on; one without is flagged for manual work so
     nothing is silently taken on a signature alone. All payloads stay benign."""
     from .probes import base as pbase
+    from . import policy
     zh = lang == "zh"
     cves = _discovered_cves(attempts)
     if not cves:
         return []
+    if not policy.allowed("exploit", policy.max_tier()):
+        note = (f"policy-gated: actively confirming {len(cves)} discovered CVE(s) needs the "
+                f"'exploit' tier; this run's ceiling is '{policy.max_tier()}' — left for manual review")
+        return [AttemptRec("exploit-verification", f"Confirm discovered CVEs ({'/'.join(sorted(cves)[:3])})",
+                           [StepRec("tool", "exploit verification (policy-gated)", note, "exploit")],
+                           False, 0.0, rationale=note, phase="exploit")]
     out: list[AttemptRec] = []
     hdrs = {"User-Agent": "Dagger-AI/operator"}
     if cookies:
@@ -906,13 +936,13 @@ def _scan_discovered(res, allow_internal, lang="en", cookies="", authz=""):
         return []
     zh = lang == "zh"
     out = []
-    hres = tools_client.run("httpx", disc[0], options={"targets": disc},
+    hres = _gated_run("httpx", disc[0], options={"targets": disc},
                             allow_internal=allow_internal, cookies=cookies, auth_header=authz)
     ha = _attempt_from_tool("probe_httpx", "fingerprint", hres, lang)
     ha.technique = (f"httpx 指纹：已发现的 {len(disc)} 个接口/页面" if zh
                     else f"httpx fingerprint of {len(disc)} discovered endpoints/pages")
     out.append(ha)
-    nres = tools_client.run("nuclei", disc[0], options={"targets": disc},
+    nres = _gated_run("nuclei", disc[0], options={"targets": disc},
                             allow_internal=allow_internal, cookies=cookies, auth_header=authz)
     na = _attempt_from_tool("vuln_nuclei", "vuln", nres, lang)
     na.technique = (f"Nuclei 扫描：已发现的 {len(disc)} 个接口/页面" if zh
@@ -933,7 +963,7 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
         hits = sum(1 for a in out if a.success)
     else:
         tgt, opts = _tool_invocation(tool, url, host, attempts)
-        res = tools_client.run(tool, tgt, options=opts, allow_internal=allow_internal,
+        res = _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
                                cookies=cookies, auth_header=authz)
         a = _attempt_from_tool(mod, phase, res, lang)
         if a.steps and reason:
@@ -963,7 +993,7 @@ def _parallel_tool_runs(mods, url, host, allow_internal, cookies, authz) -> dict
     def _work(mod):
         _, tool = MODULES[mod]
         tgt, opts = _tool_invocation(tool, url, host, None)
-        return mod, tools_client.run(tool, tgt, options=opts, allow_internal=allow_internal,
+        return mod, _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
                                      cookies=cookies, auth_header=authz)
 
     workers = max(1, min(len(mods), config.PARALLEL_WORKERS))

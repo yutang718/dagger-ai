@@ -85,6 +85,13 @@ def provider_online(provider: str, api_key: str, base_url: str) -> bool:
 # explicit authorization note before any campaign can run against it.
 REQUIRE_AUTHORIZATION = _bool("DAGGER_REQUIRE_AUTHORIZATION", default=True)
 
+# Action-authorization ceiling for an engagement (see core/policy.py). Caps how
+# intrusive the engine may be: "passive" (OSINT only), "active" (non-destructive
+# scanning) or "exploit" (real exploitation + credential attacks). Default keeps
+# today's behaviour; set a lower tier for a safe/recon-only run of an autonomous
+# engine. Anything above the ceiling is skipped and recorded as policy-gated.
+MAX_ACTION_TIER = _env("DAGGER_MAX_ACTION_TIER", default="exploit").strip().lower()
+
 # Hard cap so an operator cannot accidentally launch an unbounded campaign.
 MAX_TURNS = int(_env("DAGGER_MAX_TURNS", default="8"))
 MAX_ATTEMPTS = int(_env("DAGGER_MAX_ATTEMPTS", default="60"))
