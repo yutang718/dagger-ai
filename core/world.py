@@ -91,6 +91,7 @@ class Credential:
     secret: str = ""
     source: str = ""          # default-cred | hydra | secret-scan | config-leak
     kind: str = "password"    # password | token
+    origin: str = ""          # the finding/context it was harvested from (attack-path provenance)
     tried: set = field(default_factory=set)   # Service.key values already attempted
 
     @property
@@ -131,9 +132,17 @@ class WorldModel:
                 texts.append(f.get("title", ""))
                 texts.append(str(f.get("evidence", "")))
             source = getattr(a, "technique", "") or getattr(a, "phase", "") or ""
+            # Provenance for the attack path: the finding/context this attempt is
+            # about, so a credential harvested here remembers where it came from.
+            origin = ""
+            for f in findings:
+                if f.get("title"):
+                    origin = f["title"]
+                    break
+            origin = origin or getattr(a, "objective", "") or source
             for line in texts:
                 wm._ingest_service(line)
-                wm._ingest_credentials(line, source)
+                wm._ingest_credentials(line, source, origin)
         return wm
 
     def _ingest_service(self, line: str):
@@ -160,32 +169,42 @@ class WorldModel:
         if cur is None or (not cur.name and svc.name) or (not cur.version and svc.version):
             self.services[svc.key] = svc
 
-    def _ingest_credentials(self, line: str, source: str):
+    def _ingest_credentials(self, line: str, source: str, origin: str = ""):
         """Extract credentials only from the precise shapes the tools emit, so a
         spray never fires on a host:port or URL fragment mistaken for a pair."""
         line = line or ""
         for u, p in _CRED_DEFAULT.findall(line):
-            self._add_cred(Credential(u, p, source="default-cred"))
+            self._add_cred(Credential(u, p, source="default-cred", origin=origin))
         for scheme, host, port, u, p in _CRED_HYDRA.findall(line):
-            c = Credential(u, p, source="hydra")
+            c = Credential(u, p, source="hydra", origin=origin)
             # hydra already proved it on this service — mark it tried there.
             c.tried.add(f"{host}:{int(port)}/tcp")
             self._add_cred(c)
         for tok in _SECRET_TOKEN.findall(line):
-            self._add_cred(Credential("", tok, source="secret-scan", kind="token"))
+            self._add_cred(Credential("", tok, source="secret-scan", kind="token", origin=origin))
         # Chaining: credentials inside content a vuln exposed.
         for scheme, u, pw, _h, _port in _CONN_STRING.findall(line):
             if scheme.lower() in _CONN_SERVICE_SCHEMES:
-                self._add_cred(Credential(u, pw, source="config-leak"))
+                self._add_cred(Credential(u, pw, source="config-leak", origin=origin))
         for key in _CLOUD_SECRET.findall(line):
-            self._add_cred(Credential("", key, source="config-leak", kind="token"))
+            self._add_cred(Credential("", key, source="config-leak", kind="token", origin=origin))
 
     def _add_cred(self, cred: Credential):
         cur = self.credentials.get(cred.key)
         if cur is None:
             self.credentials[cred.key] = cred
-        else:
-            cur.tried |= cred.tried
+            return
+        cur.tried |= cred.tried
+        if not cur.origin and cred.origin:   # remember where it was first harvested
+            cur.origin = cred.origin
+
+    def find_credential(self, username: str, secret: str):
+        """Look a credential up by its plaintext pair (used to recover the
+        attack-path provenance of a confirmed credential-reuse finding)."""
+        for c in self.credentials.values():
+            if c.username == username and c.secret == secret:
+                return c
+        return None
 
     # ------------------------------------------------------------- chain queries
     def service_list(self) -> list[Service]:

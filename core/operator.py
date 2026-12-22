@@ -526,8 +526,31 @@ def _credential_propagation(host, attempts, allow_internal, lang="en") -> list[A
         res = tools_client.run("hydra", shost or host,
                                options={"port": port, "credentials": creds[:60]},
                                allow_internal=allow_internal)
+        _annotate_attack_path(res, wm, lang)
         out.append(_attempt_from_tool("lateral_credspray", "exploit", res, lang))
     return out
+
+
+def _annotate_attack_path(res, wm, lang="en"):
+    """Impact proof: attach the chain to each confirmed credential-reuse finding
+    — which earlier finding leaked the credential that just produced lateral
+    movement. This turns the finding into evidence of the attack PATH (how the
+    foothold was reached), not just the point. Mutates the result's findings."""
+    zh = lang == "zh"
+    for f in (res.get("findings") or []):
+        parts = str(f.get("evidence", "") or "").split()
+        tok = parts[-1] if parts else ""
+        if ":" not in tok:
+            continue
+        user, _, secret = tok.partition(":")
+        cred = wm.find_credential(user, secret)
+        origin = (cred.origin if cred else "") or ""
+        if not origin or origin == f.get("title"):
+            continue
+        chain = (f"攻击链:{origin} → 凭据 {user} → 在此服务复用(横向移动)。"
+                 if zh else
+                 f"Attack path: {origin} → credential '{user}' → reused here (lateral movement).")
+        f["description"] = (chain + " " + (f.get("description") or "")).strip()
 
 
 def _exploit_verification(url, attempts, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
