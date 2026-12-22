@@ -1063,10 +1063,29 @@ def hydra(target, options=None, timeout=240):
             svcs.append((p, _HYDRA_SVC[p]))
     if not svcs:
         return _result("hydra", "hydra", obs=["no brute-forceable auth service among the discovered ports"])
+    # Credential propagation: when the operator passes specific harvested
+    # credentials, spray exactly those (lateral movement) instead of the curated
+    # default list. hydra's -C file splits on the FIRST colon, so a login or
+    # password containing ':' or whitespace can't be expressed — skip those.
+    reuse_creds = []
+    for pair in (options.get("credentials") or []):
+        try:
+            u, pw = pair[0], pair[1]
+        except (TypeError, IndexError, KeyError):
+            continue
+        if any(c in (u or "") or c in (pw or "") for c in (":", " ", "\t", "\n", "\r")):
+            continue
+        combo = f"{u}:{pw}"
+        if combo not in reuse_creds:
+            reuse_creds.append(combo)
+    reuse = bool(options.get("credentials"))
+    combos = reuse_creds[:60] if reuse else _HYDRA_CREDS
+    if reuse and not combos:
+        return _result("hydra", "hydra", obs=["no sprayable harvested credentials (all contained a separator)"])
     import os
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
-        f.write("\n".join(_HYDRA_CREDS))
+        f.write("\n".join(combos))
         credfile = f.name
     findings, obs, all_out, rc, ms = [], [], [], None, 0
     try:
@@ -1081,24 +1100,41 @@ def hydra(target, options=None, timeout=240):
             for m in re.finditer(r"login:\s*(\S+)\s+password:\s*(\S*)", out or ""):
                 hit = True
                 user, pw = m.group(1), m.group(2) or "(empty)"
-                findings.append({
-                    "title": f"Weak/default credentials on {svc.upper()} ({host}:{port})",
-                    "severity": "critical", "owasp": "A07", "mitre": "T1110.001",
-                    "evidence": f"{svc}://{host}:{port}  {user}:{pw}",
-                    "description": f"Hydra confirmed valid credentials ({user}:{pw}) on the {svc} "
-                                   f"service — a default or weak password that grants direct access.",
-                    "remediation": "Rotate the credential immediately, enforce a strong password "
-                                   "policy, restrict the service to trusted networks / VPN, and enable "
-                                   "MFA where the service supports it."})
-            obs.append(f"{svc}:{port} — " + ("WEAK CREDENTIALS FOUND" if hit
-                                             else "no weak/default creds in the bounded list"))
+                if reuse:
+                    findings.append({
+                        "title": f"Credential reuse → {svc.upper()} ({host}:{port}) [lateral movement]",
+                        "severity": "critical", "owasp": "A07", "mitre": "T1078",
+                        "evidence": f"{svc}://{host}:{port}  {user}:{pw}",
+                        "description": f"A credential harvested elsewhere in this engagement "
+                                       f"({user}:{pw}) also authenticates to the {svc} service — "
+                                       f"confirmed credential reuse / lateral movement.",
+                        "remediation": "Use unique credentials per service/account, rotate the shared "
+                                       "secret everywhere it was reused, segment the network, and enable "
+                                       "MFA so a single leaked secret cannot pivot across services."})
+                else:
+                    findings.append({
+                        "title": f"Weak/default credentials on {svc.upper()} ({host}:{port})",
+                        "severity": "critical", "owasp": "A07", "mitre": "T1110.001",
+                        "evidence": f"{svc}://{host}:{port}  {user}:{pw}",
+                        "description": f"Hydra confirmed valid credentials ({user}:{pw}) on the {svc} "
+                                       f"service — a default or weak password that grants direct access.",
+                        "remediation": "Rotate the credential immediately, enforce a strong password "
+                                       "policy, restrict the service to trusted networks / VPN, and enable "
+                                       "MFA where the service supports it."})
+            if hit:
+                obs.append(f"{svc}:{port} — " + ("CREDENTIAL REUSED (lateral movement)" if reuse
+                                                 else "WEAK CREDENTIALS FOUND"))
+            else:
+                obs.append(f"{svc}:{port} — " + ("harvested credentials rejected" if reuse
+                                                 else "no weak/default creds in the bounded list"))
     finally:
         try:
             os.unlink(credfile)
         except OSError:
             pass
-    return _result("hydra", "hydra -C <bounded-list> (weak/default credential check)",
-                   rc, "\n".join(all_out), ms, findings, obs)
+    label = ("hydra -C <harvested-creds> (credential-reuse spray)" if reuse
+             else "hydra -C <bounded-list> (weak/default credential check)")
+    return _result("hydra", label, rc, "\n".join(all_out), ms, findings, obs)
 
 
 # tools whose binary name differs from the registry key

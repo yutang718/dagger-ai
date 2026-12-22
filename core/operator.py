@@ -83,6 +83,7 @@ MODULE_META = {
     "secrets_gitsecrets": ("Exposed .git → secret scan", "git-dumper+trufflehog"),
     "bruteforce_hydra": ("Hydra weak/default-credential check on discovered auth services (SSH/MySQL/LDAP/RDP/FTP…)", "hydra"),
     "web_probes": ("Built-in web probes (OWASP)", "builtin"),
+    "lateral_credspray": ("Credential-reuse spray (lateral movement)", "hydra"),
 }
 
 
@@ -360,6 +361,10 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
             for sa in _scan_discovered(res, allow_internal, lang, cookies, authz):
                 _emit(attempts, sa, on_attempt)
 
+    # ---- lateral movement: spray harvested credentials across discovered services ----
+    for a in _credential_propagation(host, attempts, allow_internal, lang):
+        _emit(attempts, a, on_attempt)
+
     # ---- auto-verify EVERY discovered vuln (not just PHP) ----
     for a in _exploit_verification(url, attempts, lang, cookies, authz, allow_internal):
         _emit(attempts, a, on_attempt)
@@ -498,6 +503,31 @@ def _cve_confirmed(attempts, cve) -> bool:
             if cve in (str(f.get("title", "")) + str(f.get("evidence", ""))).upper():
                 return True
     return False
+
+
+def _credential_propagation(host, attempts, allow_internal, lang="en") -> list[AttemptRec]:
+    """Lateral movement: spray every credential harvested this engagement against
+    the discovered auth services it has NOT yet been tried on (the world model's
+    untried_sprays). A validated reuse is confirmed lateral movement — the step
+    that turns a pile of independent findings into an attack path.
+
+    Bounded: capped services, and hydra itself stays low-parallelism / stop-on-
+    first-hit, so this is a reuse check, not a cracker."""
+    from .world import WorldModel
+    wm = WorldModel.from_attempts(attempts, host)
+    sprays = wm.untried_sprays()
+    if not sprays:
+        return []
+    by_service: dict[tuple, list] = {}
+    for cred, svc in sprays:
+        by_service.setdefault((svc.host, svc.port, svc.name), []).append([cred.username, cred.secret])
+    out: list[AttemptRec] = []
+    for (shost, port, _name), creds in list(by_service.items())[:5]:
+        res = tools_client.run("hydra", shost or host,
+                               options={"port": port, "credentials": creds[:60]},
+                               allow_internal=allow_internal)
+        out.append(_attempt_from_tool("lateral_credspray", "exploit", res, lang))
+    return out
 
 
 def _exploit_verification(url, attempts, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
@@ -1083,6 +1113,11 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                         on_attempt(plan_rec)
                     except Exception:
                         pass
+
+    # 2a2) LATERAL MOVEMENT — spray every harvested credential against the
+    #      discovered auth services it has not been tried on (world-model chaining).
+    for a in _credential_propagation(host, attempts, allow_internal, lang):
+        _emit(attempts, a, on_attempt)
 
     # 2b) AUTO-VERIFY — for EVERY discovered vuln (not just PHP), actively try to
     #     confirm it with a benign PoC; scanner-only CVEs are flagged for manual work.
