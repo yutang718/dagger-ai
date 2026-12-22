@@ -147,14 +147,25 @@ def _capability_catalog(modules) -> str:
 _CVE_DIGEST = re.compile(r"CVE-\d{4}-\d{3,7}", re.I)
 
 
-def _evidence_digest(attempts, cap=9000) -> str:
+def _evidence_digest(attempts, host="", lang="en", cap=9000) -> str:
     """A rich intelligence digest of what THIS run has gathered so far, so the
     planner adapts to real evidence (not just finding counts): product/versions,
     discovered endpoints, CVEs, and confirmed findings with short evidence. The
-    analytical models have very large context windows, so this is kept generous."""
+    analytical models have very large context windows, so this is kept generous.
+
+    Leads with the structured world model (asset inventory + credentials held +
+    untried credential-spray opportunities) so the planner reasons over a map,
+    not only prose; the prose below still carries CVEs, endpoints and findings."""
     if not attempts:
         return "(nothing gathered yet)"
     lines = []
+    try:
+        from .world import WorldModel
+        world = WorldModel.from_attempts(attempts, host).digest(lang)
+        if world:
+            lines.append(world)
+    except Exception:
+        pass
     terms = _service_terms(attempts)
     if terms:
         lines.append("Services/versions seen: " + ", ".join(terms[:24]))
@@ -700,7 +711,7 @@ def _next_action(client, url, host, remaining, ran, attempts=None, prior_profile
     catalog = _capability_catalog(remaining)
     ran_txt = "\n".join(f"  - {m}: {n} finding(s)" for m, n in ran) or "  (nothing run yet)"
     intel = (prior_profile or "").strip()
-    digest = _evidence_digest(attempts or [])
+    digest = _evidence_digest(attempts or [], host)
     plan = (plan or "").strip()
     user = f"Target: {url} (host {host})\nPhase order: {' -> '.join(PHASE_ORDER)}\n\n"
     if plan:
@@ -738,7 +749,7 @@ def _replan(client, url, host, plan, attempts, lang="en", prior_profile=""):
     at the first-look plan. Returns the revised plan text (or the original on failure)."""
     if not (client and client.online):
         return plan
-    digest = _evidence_digest(attempts or [])
+    digest = _evidence_digest(attempts or [], host, lang)
     user = (f"Target: {url} (host {host})\n\nYOUR ORIGINAL PLAN:\n{(plan or '')[:6000]}\n\n"
             f"NEW EVIDENCE gathered so far this run:\n{digest}\n")
     if prior_profile:
