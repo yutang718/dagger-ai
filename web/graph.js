@@ -50,7 +50,7 @@
         const cdot = a.success ? (SEV[a.severity] || SEV.info) : "var(--muted)";
         const st = a.success ? (data.findingLabel || "finding") : (data.cleanLabel || "clean");
         return `<div class="chain-act${a.success ? " ok" : ""}" data-att="${a.id}"
-            style="border-color:${col}" title="${esc(tl(a.technique))}">
+            style="--sev:${col}" title="${esc(tl(a.technique))}">
             <span class="cdot" style="background:${cdot}"></span>
             <span class="cact-body"><span class="cact-name">${esc(tl(a.technique))}</span>
               <span class="cact-st" style="color:${a.success ? col : "var(--muted)"}">${esc(st)}</span></span>

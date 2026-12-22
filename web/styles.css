@@ -239,8 +239,15 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .vacts{display:flex;flex-wrap:wrap;gap:8px}
 .chain-act{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:9px;
   padding:7px 10px;background:var(--panel);cursor:pointer;transition:.12s;min-width:150px;max-width:240px}
-.chain-act:hover{filter:brightness(1.06);border-color:var(--accent)}
-.chain-act.ok{background:var(--panel2)}
+.chain-act:hover{filter:brightness(1.06)}
+/* kill-chain readability: findings pop, clean steps recede so the eye lands on
+   what was actually found instead of a wall of identical "clean" chips */
+.chain-act.ok{border-color:var(--sev);background:color-mix(in srgb,var(--sev) 12%,var(--panel2));
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--sev) 30%,transparent) inset}
+.chain-act:not(.ok){opacity:.55}
+.chain-act:not(.ok):hover{opacity:1}
+.chain-act:not(.ok) .cact-st{display:none}                 /* drop the repeated "clean" label */
+.chain-act:not(.ok) .cact-name{color:var(--muted);font-weight:500}
 .cdot{width:8px;height:8px;border-radius:50%;flex:none}
 .cact-body{display:flex;flex-direction:column;min-width:0}
 .cact-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
