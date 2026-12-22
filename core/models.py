@@ -57,6 +57,9 @@ class Campaign(Base):
     # "name=value; name2=value2"). Injected as a Cookie header into web probes
     # and the cookie-capable tool-runner tools so scans run logged-in.
     session_cookies = Column(Secret, default="")
+    # Explicit engagement carve-outs (ROE): hosts/subdomains/CIDRs and "/path"
+    # prefixes that must NOT be touched even inside the authorized target.
+    out_of_scope = Column(Text, default="")
     # Auto-login: instead of pasting cookies, give credentials and the platform
     # logs in before each run, captures the session (Set-Cookie and/or a bearer
     # token), and injects it into probes + tools so scans reach pages behind the

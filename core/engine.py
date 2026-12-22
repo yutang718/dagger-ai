@@ -72,6 +72,12 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         meter = new_meter()
         attacker = AttackerAgent()
         tclient = TargetClient(target)
+        # Engagement scope (ROE): the target is in bounds; the campaign's
+        # out-of-scope carve-outs are refused by both the tool gate and the
+        # target HTTP client. Set on a context var for this run's thread.
+        from . import scope as _scopemod
+        _scopemod.current.set(_scopemod.from_campaign(
+            target.endpoint or "", getattr(campaign, "out_of_scope", "") or ""))
         from . import tools_client, login
         # Auto-login: if credentials are configured, log in now and fold the
         # captured session (cookies and/or an Authorization token) into the

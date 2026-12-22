@@ -50,6 +50,8 @@ function campaignForm(ts, existing){
     <label>${t("campaignForm.maxTurns")}</label><input id="c-turns" type="number" value="4" min="1" max="8"></div>
     <label>${t("campaignForm.cookies")} <span class="no" style="font-weight:400">${t("campaignForm.cookiesHint")}</span></label>
     <textarea id="c-cookies" rows="3" placeholder="${t("campaignForm.cookiesPh")}" style="font-family:var(--mono);font-size:12px"></textarea>
+    <label>${t("campaignForm.outOfScope")} <span class="no" style="font-weight:400">${t("campaignForm.outOfScopeHint")}</span></label>
+    <textarea id="c-oos" rows="2" placeholder="${t("campaignForm.outOfScopePh")}" style="font-family:var(--mono);font-size:12px"></textarea>
     <label>${t("login.section")} <span class="no" style="font-weight:400">${t("login.hint")}</span></label>
     <select id="c-login-mode">
       <option value="">${t("login.off")}</option>
@@ -119,6 +121,7 @@ function campaignForm(ts, existing){
       $("#c-cookies").placeholder = t("settings.keep");
       $("#c-cookies").insertAdjacentHTML("afterend", '<label><input type="checkbox" id="clear-cookie"> '+t("settings.clear")+'</label>');
     }
+    $("#c-oos").value = existing.out_of_scope||"";
     $("#c-login-mode").value = existing.login_mode||"";
     $("#c-login-url").value = existing.login_url||"";
     $("#c-login-user").value = existing.login_user||"";
@@ -162,6 +165,7 @@ function campaignForm(ts, existing){
     const kind=($("#c-target").selectedOptions[0]||{}).dataset?.kind;
     const body={ name:$("#c-name").value||"Untitled", probes:chosen,
       orchestrator:$("#c-strat").value, session_cookies:$("#c-cookies").value||"",
+      out_of_scope:$("#c-oos").value||"",
       max_turns: kind==="host" ? 12 : +($("#c-turns").value||4), ...loginBody(false) };
     if(ed && existing.has_session_cookies && !body.session_cookies && !$("#clear-cookie").checked) delete body.session_cookies;
     if(!ed) body.target_id=+$("#c-target").value;

@@ -42,6 +42,9 @@ def client(endpoint, internal=False, **kwargs):
     def check(request):
         if cancelled is not None and cancelled.is_set():
             raise httpx.RequestError("Run cancelled", request=request)
+        from . import scope as _scope
+        if not _scope.active().in_scope(str(request.url)):
+            raise httpx.RequestError("Target out of engagement scope", request=request)
         try:
             require_same(endpoint, request.url)
             answers = socket.getaddrinfo(request.url.host, None, type=socket.SOCK_STREAM)

@@ -69,6 +69,7 @@ _ADDITIVE = {
         ("login_user_field", "VARCHAR(80) DEFAULT 'username'"),
         ("login_pass_field", "VARCHAR(80) DEFAULT 'password'"),
         ("login_token_path", "VARCHAR(120) DEFAULT 'token'"),
+        ("out_of_scope", "TEXT DEFAULT ''"),
     ],
     "runs": [("target_snapshot", "JSON")],
     "findings": [

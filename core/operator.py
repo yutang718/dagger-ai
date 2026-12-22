@@ -193,10 +193,16 @@ def _evidence_digest(attempts, host="", lang="en", cap=9000) -> str:
 
 
 def _gated_run(tool, *args, **kwargs):
-    """Run a tool-runner tool, unless its action tier exceeds the engagement's
-    policy ceiling (core/policy.py) — then skip it and return a 'policy-gated'
-    result, so the step is visible in the report without being executed."""
-    from . import policy
+    """Run a tool-runner tool, unless it is out of the engagement's scope or its
+    action tier exceeds the policy ceiling (core/policy.py) — then skip it and
+    return a gated result, so the step is visible in the report without running."""
+    from . import policy, scope
+    target = args[0] if args else kwargs.get("target", "")
+    sc = scope.active()
+    if target and not sc.in_scope(target):
+        return {"tool": tool, "available": True, "command": f"{tool} (out-of-scope)",
+                "stdout": "", "findings": [], "duration_ms": 0, "gated": True,
+                "observations": [f"out-of-scope: {sc.why_blocked(target) or target} — not executed"]}
     tier = policy.tool_tier(tool)
     maxt = policy.max_tier()
     if not policy.allowed(tier, maxt):
