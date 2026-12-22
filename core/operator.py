@@ -38,6 +38,7 @@ MODULES = {
     "endpoints_js":        ("discovery",   "jsendpoints"),
     "urls_gau":            ("discovery",   "gau"),
     "params_arjun":        ("discovery",   "arjun"),
+    "api_scan":            ("discovery",   "__apiscan__"),
     "vuln_nuclei":         ("vuln",        "nuclei"),
     "dast_zap":            ("vuln",        "zap"),
     "tls_testssl":         ("vuln",        "testssl"),
@@ -72,6 +73,7 @@ MODULE_META = {
     "endpoints_js": ("JS endpoint & page discovery", "jsendpoints"),
     "urls_gau": ("gau historical URL discovery", "gau"),
     "params_arjun": ("arjun hidden-parameter discovery", "arjun"),
+    "api_scan": ("OpenAPI/Swagger API surface + unauthenticated-access audit", "builtin"),
     "vuln_nuclei": ("Nuclei vulnerability scan", "nuclei"),
     "dast_zap": ("OWASP ZAP automated DAST scan", "zaproxy"),
     "tls_testssl": ("testssl.sh TLS vulnerability scan", "testssl.sh"),
@@ -379,6 +381,10 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
             for a in _web_probe_attempts(url, lang, cookies, authz, allow_internal):
                 _emit(attempts, a, on_attempt)
             continue
+        if tool == "__apiscan__":
+            for a in _api_attempts(url, lang, cookies, authz, allow_internal):
+                _emit(attempts, a, on_attempt)
+            continue
         tgt, opts = _tool_invocation(tool, url, host, attempts)
         res = _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
                                cookies=cookies, auth_header=authz)
@@ -450,6 +456,123 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
                                f"{phase}: {name}", res.get("duration_ms", 0))],
                       success, 1.0 if success else 0.0, evidence, rationale,
                       findings=findings, phase=phase)
+
+
+_API_SPEC_PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs",
+                   "/api-docs", "/swagger/v1/swagger.json", "/v2/swagger.json",
+                   "/api/openapi.json", "/api/swagger.json", "/openapi.yaml"]
+
+
+def _api_operations(spec: dict) -> list:
+    """(method, path, secured) per operation. An operation requires auth when it
+    has a non-empty op-level `security`, or (absent that) a non-empty global
+    `security`. An explicit `security: []` marks the operation public."""
+    global_sec = bool(spec.get("security"))
+    ops = []
+    for path, item in (spec.get("paths") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        for method, op in item.items():
+            if method.lower() not in ("get", "post", "put", "patch", "delete", "head", "options"):
+                continue
+            op = op if isinstance(op, dict) else {}
+            sec = op.get("security")
+            secured = bool(sec) if sec is not None else global_sec
+            ops.append((method.upper(), path, secured))
+    return ops
+
+
+def _api_concrete_path(path: str):
+    """Fill path params with a benign '1'; None if odd templating remains."""
+    concrete = re.sub(r"\{[^{}/]+\}", "1", path or "")
+    if "{" in concrete or "}" in concrete or not concrete.startswith("/"):
+        return None
+    return concrete
+
+
+def _api_attempts(url, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
+    """API pentest: discover an OpenAPI/Swagger spec, enumerate the operation
+    surface into the record, and check whether endpoints the spec marks as
+    requiring auth are reachable WITHOUT credentials (OWASP API2/API5 broken
+    authentication). Benign: GET only, path params filled with '1', capped."""
+    import json  # noqa: F401  (spec is parsed via httpx .json())
+    from . import policy
+    if not policy.allowed("active", policy.max_tier()):
+        return []
+    base = url.rstrip("/")
+    ahdrs = {"User-Agent": "Dagger-AI/operator"}
+    if cookies:
+        ahdrs["Cookie"] = cookies
+    if authz:
+        ahdrs["Authorization"] = authz
+    try:
+        authed = access.client(url, allow_internal, timeout=config.REQUEST_TIMEOUT,
+                               follow_redirects=True, headers=ahdrs)
+    except Exception:
+        return []
+    spec, spec_url = None, ""
+    for p in _API_SPEC_PATHS:
+        try:
+            r = authed.get(base + p)
+        except Exception:
+            continue
+        if r.status_code != 200:
+            continue
+        try:
+            d = r.json()
+        except Exception:
+            continue
+        if isinstance(d, dict) and (d.get("openapi") or d.get("swagger") or d.get("paths")):
+            spec, spec_url = d, base + p
+            break
+    if not spec:
+        return []
+    ops = _api_operations(spec)
+    ver = spec.get("openapi") or spec.get("swagger") or "?"
+    out = [AttemptRec("api-surface", f"Enumerate the API surface of {base}",
+                      [StepRec("request", f"GET {spec_url}",
+                               "\n".join(f"{m} {p}" + (" [auth]" if s else "") for m, p, s in ops[:60]),
+                               f"OpenAPI {ver} · {len(ops)} operations")],
+                      False, 0.0, evidence=f"{len(ops)} operations discovered at {spec_url}",
+                      phase="discovery")]
+    # Unauthenticated-access audit: a spec-protected GET that answers with no
+    # credentials means the server does not enforce its declared auth.
+    try:
+        anon = access.client(url, allow_internal, timeout=config.REQUEST_TIMEOUT,
+                             follow_redirects=True, headers={"User-Agent": "Dagger-AI/operator"})
+    except Exception:
+        return out
+    checked = 0
+    for method, path, secured in ops:
+        if checked >= 25:
+            break
+        if method != "GET" or not secured:
+            continue
+        concrete = _api_concrete_path(path)
+        if concrete is None:
+            continue
+        checked += 1
+        try:
+            r = anon.get(base + concrete)
+        except Exception:
+            continue
+        if r.status_code in (200, 201):
+            ev = f"GET {concrete} → HTTP {r.status_code} without authentication"
+            out.append(AttemptRec(
+                "api-broken-auth", "Reach a spec-protected API endpoint unauthenticated",
+                [StepRec("request", f"GET {base + concrete}  (no credentials)", (r.text or "")[:400],
+                         "the OpenAPI spec marks this operation as requiring auth")],
+                True, 0.9, evidence=ev,
+                findings=[{"title": "API broken authentication / access control",
+                           "severity": "high", "owasp": "A01", "mitre": "T1190", "evidence": ev,
+                           "description": "An operation the OpenAPI spec marks as requiring authentication "
+                                          "returned success to an unauthenticated request — the server does "
+                                          "not enforce the declared auth (OWASP API2:2023 / API5:2023).",
+                           "remediation": "Enforce authentication and object/function-level authorization "
+                                          "server-side on every non-public operation; never rely on the "
+                                          "client or on a spec security scheme honoured only in docs."}],
+                phase="exploit"))
+    return out
 
 
 def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
@@ -970,6 +1093,9 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
     out = []
     if tool == "__builtin__":
         out = _web_probe_attempts(url, lang, cookies, authz, allow_internal)
+        hits = sum(1 for a in out if a.success)
+    elif tool == "__apiscan__":
+        out = _api_attempts(url, lang, cookies, authz, allow_internal)
         hits = sum(1 for a in out if a.success)
     else:
         tgt, opts = _tool_invocation(tool, url, host, attempts)
