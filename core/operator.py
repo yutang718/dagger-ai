@@ -572,6 +572,60 @@ def _api_attempts(url, lang="en", cookies="", authz="", allow_internal=False) ->
                                           "server-side on every non-public operation; never rely on the "
                                           "client or on a spec security scheme honoured only in docs."}],
                 phase="exploit"))
+    out += _api_bola(base, authed, ops)
+    return out
+
+
+_API_ID_PARAM = re.compile(r"(?i)id$")
+
+
+def _api_bola(base, authed, ops) -> list[AttemptRec]:
+    """BOLA / IDOR audit (OWASP API1): on a protected endpoint that takes a
+    single object id in the path, enumerate a few ids with the SAME authenticated
+    session. If distinct objects come back, object-level authorization is likely
+    not enforced. Reported as a medium 'potential' finding (single-account proxy;
+    confirm the objects belong to different owners). Benign: GET reads only."""
+    out: list[AttemptRec] = []
+    checked = 0
+    for method, path, secured in ops:
+        if checked >= 10:
+            break
+        if method != "GET" or not secured:
+            continue
+        params = re.findall(r"\{([^{}/]+)\}", path)
+        if len(params) != 1 or not _API_ID_PARAM.search(params[0]):
+            continue
+        checked += 1
+        seen = {}
+        for oid in ("1", "2", "3", "99999"):
+            cpath = path.replace("{" + params[0] + "}", oid)
+            if "{" in cpath:
+                continue
+            try:
+                r = authed.get(base + cpath)
+            except Exception:
+                continue
+            if r.status_code == 200:
+                body = (r.text or "")[:400]
+                seen[oid] = (len(body), body[:120])
+        if len(seen) >= 2 and len({fp for fp in seen.values()}) >= 2:
+            ids = ",".join(seen)
+            ev = f"GET {path} returned distinct objects for ids {{{ids}}} with one authenticated session"
+            out.append(AttemptRec(
+                "api-bola", "Read multiple objects by enumerating an id on a protected endpoint",
+                [StepRec("request", f"GET {base + path} with id in {{{ids}}}",
+                         "distinct HTTP 200 objects per id", "authenticated single-account id enumeration")],
+                True, 0.6, evidence=ev,
+                findings=[{"title": "Potential BOLA / IDOR (object-level authorization)",
+                           "severity": "medium", "owasp": "A01", "mitre": "T1190", "evidence": ev,
+                           "description": "A protected endpoint returned different objects when the object id "
+                                          "in the path was changed, using one authenticated session — a sign "
+                                          "object-level authorization is not enforced (OWASP API1:2023 BOLA). "
+                                          "Confirm the objects belong to different owners.",
+                           "remediation": "Enforce per-object ownership on every request (a principal may "
+                                          "access only its own objects); prefer unguessable ids and deny "
+                                          "cross-tenant access."}],
+                phase="exploit"))
     return out
 
 
