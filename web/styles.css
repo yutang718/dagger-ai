@@ -84,7 +84,8 @@ label{display:block;color:var(--muted);font-size:12px;margin:12px 0 5px}
 .login-lang{display:flex;gap:6px;justify-content:center;margin-top:2px}
 .login-lang a{font-size:12px;color:var(--muted);padding:3px 8px;border-radius:6px;border:1px solid transparent}
 .login-lang a.on{color:var(--ink);border-color:var(--line);background:var(--panel2)}
-.dagger{filter:drop-shadow(var(--glow))}
+.dagger{display:inline-flex;vertical-align:-.16em;filter:drop-shadow(var(--glow))}
+.dagger svg{width:1em;height:1em;display:block}
 .err{color:var(--crit);font-size:12px;min-height:14px}
 .legal{color:var(--muted);font-size:11px;line-height:1.5;margin-top:4px}
 

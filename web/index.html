@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dagger-AI · Red-Team Console</title>
-<link rel="stylesheet" href="/static/styles.css?v=1.18.4">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🗡️</text></svg>">
+<link rel="stylesheet" href="/static/styles.css?v=1.18.6">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><defs><linearGradient id='g' x1='12' y1='1' x2='12' y2='20' gradientUnits='userSpaceOnUse'><stop stop-color='%237c5cff'/><stop offset='1' stop-color='%235b8cff'/></linearGradient></defs><g transform='rotate(-40 12 12)'><path d='M12 1l1.5 11L12 13.6 10.5 12z' fill='url(%23g)'/><path d='M8.6 12h6.8' stroke='url(%23g)' stroke-width='1.9' stroke-linecap='round'/><rect x='11.2' y='13.3' width='1.6' height='5.4' rx='.8' fill='url(%23g)'/><circle cx='12' cy='19.4' r='1.5' fill='url(%23g)'/></g></svg>">
 </head>
 <body>
 <!-- Login -->
 <div id="login" class="login-wrap">
   <form id="login-form" class="login-card">
-    <div class="brand"><span class="dagger">🗡️</span> Dagger-AI</div>
+    <div class="brand"><span class="dagger"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="dgrA" x1="12" y1="1" x2="12" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#7c5cff"/><stop offset="1" stop-color="#5b8cff"/></linearGradient></defs><g transform="rotate(-40 12 12)"><path d="M12 1l1.5 11L12 13.6 10.5 12z" fill="url(#dgrA)"/><path d="M12 2.6v8.6" stroke="#fff" stroke-opacity=".4" stroke-width=".7" stroke-linecap="round"/><path d="M8.6 12h6.8" stroke="url(#dgrA)" stroke-width="1.9" stroke-linecap="round"/><rect x="11.2" y="13.3" width="1.6" height="5.4" rx=".8" fill="url(#dgrA)"/><circle cx="12" cy="19.4" r="1.5" fill="url(#dgrA)"/></g></svg></span> Dagger-AI</div>
     <div class="subtitle" id="l-subtitle">AI Red-Team Console</div>
     <input id="l-user" placeholder="username" autocomplete="username" value="admin">
     <input id="l-pass" type="password" placeholder="password" autocomplete="current-password">
@@ -25,7 +25,7 @@
 <!-- App -->
 <div id="app" class="app hidden">
   <header class="topbar">
-    <div class="brand"><span class="dagger">🗡️</span> Dagger-AI</div>
+    <div class="brand"><span class="dagger"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="dgrB" x1="12" y1="1" x2="12" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#7c5cff"/><stop offset="1" stop-color="#5b8cff"/></linearGradient></defs><g transform="rotate(-40 12 12)"><path d="M12 1l1.5 11L12 13.6 10.5 12z" fill="url(#dgrB)"/><path d="M12 2.6v8.6" stroke="#fff" stroke-opacity=".4" stroke-width=".7" stroke-linecap="round"/><path d="M8.6 12h6.8" stroke="url(#dgrB)" stroke-width="1.9" stroke-linecap="round"/><rect x="11.2" y="13.3" width="1.6" height="5.4" rx=".8" fill="url(#dgrB)"/><circle cx="12" cy="19.4" r="1.5" fill="url(#dgrB)"/></g></svg></span> Dagger-AI</div>
     <nav>
       <a data-view="dashboard" class="active"><span data-i18n="nav.dashboard"></span></a>
       <a data-view="targets"><span data-i18n="nav.targets"></span></a>
@@ -51,9 +51,9 @@
 <div id="drawer" class="drawer hidden"><div class="drawer-body" id="drawer-body"></div></div>
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/i18n.js?v=1.18.4"></script>
-<script src="/static/theme.js?v=1.18.4"></script>
-<script src="/static/graph.js?v=1.18.4"></script>
-<script type="module" src="/static/app.js?v=1.18.4-modules"></script>
+<script src="/static/i18n.js?v=1.18.6"></script>
+<script src="/static/theme.js?v=1.18.6"></script>
+<script src="/static/graph.js?v=1.18.6"></script>
+<script type="module" src="/static/app.js?v=1.18.6-modules"></script>
 </body>
 </html>
