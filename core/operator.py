@@ -1162,15 +1162,16 @@ def _interpret(client, mod, res, lang="en") -> str:
     """Ask the LLM for a short, human-readable conclusion of one tool's output,
     so the operator doesn't just dump raw nmap/nuclei/ffuf text at the user.
 
-    Cost guard: a clean recon/fingerprint step carries no finding to explain, and
-    those tools dominate the run (now fired in parallel), so we skip the LLM call
-    there and let the deterministic one-liner stand. The spend goes where it is
-    worth it — anything with a finding, and the deeper discovery/vuln/exploit work."""
+    Cost guard: a step that found NOTHING carries nothing to explain, and such
+    steps dominate a run (most tools come up empty) — each one is a serialised,
+    slow LLM round-trip. So we skip the call whenever there is no finding and let
+    the deterministic one-liner stand; the spend goes only where it is worth it,
+    on the attempts that actually found something. This is the single biggest
+    lever on run time: it removes most of the per-attempt LLM calls."""
     if not (client and client.online):
         return ""
     findings = res.get("findings", []) or []
-    phase = MODULES.get(mod, ("", ""))[0]
-    if not findings and phase in ("recon", "fingerprint"):
+    if not findings:
         return ""
     name = MODULE_META.get(mod, (mod, mod))[0]
     obs = res.get("observations", []) or []
