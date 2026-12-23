@@ -1,7 +1,7 @@
 import { api, cancelPolling } from "./api.js";
 import { main, t, esc, statusLabel, sevLabel, fmtDate, S, riskText, $, toast, phaseLabel, mdToHtml, sevScore, cvssChip, cweChip } from "./shared.js";
 import { pollRun, isLiveRun } from "./polling.js";
-import { usageInline } from "./usage.js";
+import { usageInline, timingInline } from "./usage.js";
 import { openReport, show } from "./navigation.js";
 import { techLabel, openAttempt, openFinding, aiBadge, kindBadge, resultLabel } from "./details.js";
 
@@ -48,7 +48,7 @@ function renderRun(d){
   main().innerHTML = `
     <div class="spread"><div><h1>${t("run.title")} #${r.id} <span class="status ${r.status}">
       ${live?'<span class="spin"></span> ':''}${statusLabel(r.status)}</span></h1>
-      <p class="lead">${t("run.summary",{a:s.attempts||0,s:s.successes||0})}${usageInline(s.usage)}</p></div>
+      <p class="lead">${t("run.summary",{a:s.attempts||0,s:s.successes||0})}${usageInline(s.usage)}${timingInline(s.timing,r)}</p></div>
       <div class="row">${live && r.status!=="stopping"?`<button class="danger" id="stop">${t("common.stop")}</button>`:""}
       <button class="ghost" id="single-report">${riskText("single")}</button>
       <button class="ghost" id="back-runs">${t("common.back")}</button></div></div>

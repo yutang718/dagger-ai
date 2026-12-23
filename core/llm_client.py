@@ -39,7 +39,11 @@ class UsageMeter:
         self.calls = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
+        self.total_ms = 0          # wall time spent inside LLM calls this engagement
         self.by_model: dict[str, dict] = {}
+
+    def add_time(self, ms: int):
+        self.total_ms += max(0, int(ms or 0))
 
     def add(self, model: str, prompt_tokens: int, completion_tokens: int):
         self.calls += 1
@@ -63,6 +67,7 @@ class UsageMeter:
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.prompt_tokens + self.completion_tokens,
+            "total_ms": self.total_ms,
             "cost_usd": round(total_cost, 6),
             "by_model": models,
         }
@@ -82,6 +87,12 @@ def _record(model: str, prompt_tokens: int, completion_tokens: int):
     m = _METER.get()
     if m is not None:
         m.add(model, int(prompt_tokens or 0), int(completion_tokens or 0))
+
+
+def _record_time(ms: int):
+    m = _METER.get()
+    if m is not None:
+        m.add_time(ms)
 
 
 class LLMClient:
@@ -137,21 +148,25 @@ class LLMClient:
         if not self.online:
             return ""
         self.last_error = ""
-        for attempt in range(2):   # initial try + one retry on a transient error
-            try:
-                if self.provider == "anthropic":
-                    return self._anthropic(system, user, temperature, max_tokens)
-                if self.provider == "azure":
-                    return self._azure(system, user, temperature, max_tokens)
-                return self._openai(system, user, temperature, max_tokens)
-            except Exception as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                self.last_error = f"Provider error: {status or type(e).__name__}"
-                if status in _RETRYABLE and attempt == 0:
-                    time.sleep(0.8)          # brief backoff, then retry once
-                    continue
-                return ""
-        return ""
+        t0 = time.monotonic()      # record the LLM wall time (it dominates a run)
+        try:
+            for attempt in range(2):   # initial try + one retry on a transient error
+                try:
+                    if self.provider == "anthropic":
+                        return self._anthropic(system, user, temperature, max_tokens)
+                    if self.provider == "azure":
+                        return self._azure(system, user, temperature, max_tokens)
+                    return self._openai(system, user, temperature, max_tokens)
+                except Exception as e:
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    self.last_error = f"Provider error: {status or type(e).__name__}"
+                    if status in _RETRYABLE and attempt == 0:
+                        time.sleep(0.8)          # brief backoff, then retry once
+                        continue
+                    return ""
+            return ""
+        finally:
+            _record_time(int((time.monotonic() - t0) * 1000))
 
     def _chat_completion(self, url: str, headers: dict, system: str, user: str,
                          temperature: float, max_tokens: int, model: str | None = None) -> str:

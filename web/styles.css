@@ -253,6 +253,8 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .cact-body{display:flex;flex-direction:column;min-width:0}
 .cact-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cact-st{font-size:10px;text-transform:uppercase;letter-spacing:.03em}
+.cact-t{margin-left:4px;opacity:.75;font-variant-numeric:tabular-nums;text-transform:none;letter-spacing:0}
+.usage.timing b{font-variant-numeric:tabular-nums;color:var(--ink)}
 .chain-empty{color:var(--muted);text-align:center;padding:28px}
 .gnode{cursor:pointer}
 .gnode text{font-family:var(--mono);font-size:11px;fill:var(--ink)}

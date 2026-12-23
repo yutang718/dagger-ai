@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from threading import Event
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import access, config, profile, scoring, taxonomy
 from .db import SessionLocal
@@ -180,6 +180,12 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
             "severity": ctx["sev"],
             "worst": taxonomy.worst([s for s, n in ctx["sev"].items() if n]),
             "usage": meter.as_dict(),
+            # Where the wall time went: tool/probe execution (sum of step latencies)
+            # vs. the LLM round-trips, which usually dominate.
+            "timing": {"llm_ms": meter.total_ms,
+                       "tool_ms": int(db.scalar(
+                           select(func.sum(Step.latency_ms)).join(Attempt, Step.attempt_id == Attempt.id)
+                           .where(Attempt.run_id == run_id)) or 0)},
         }
         db.commit()
     finally:

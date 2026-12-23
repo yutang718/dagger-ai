@@ -11,6 +11,10 @@
                low:"var(--low)", info:"var(--info)"};
   const esc = s => (s ?? "").toString().replace(/[&<>"]/g, c =>
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const dur = ms => { ms = Math.max(0, Math.round(ms || 0));
+    return ms < 1000 ? ms + "ms" : ms < 60000 ? (ms/1000).toFixed(1) + "s"
+         : Math.floor(ms/60000) + "m" + (Math.round(ms%60000/1000) ? " " + Math.round(ms%60000/1000) + "s" : ""); };
+  const stepMs = a => (a.steps || []).reduce((s, x) => s + (x.latency_ms || 0), 0);
 
   function render(container, data, onNode) {
     const attempts = data.attempts || [];
@@ -53,7 +57,8 @@
             style="--sev:${col}" title="${esc(tl(a.technique))}">
             <span class="cdot" style="background:${cdot}"></span>
             <span class="cact-body"><span class="cact-name">${esc(tl(a.technique))}</span>
-              <span class="cact-st" style="color:${a.success ? col : "var(--muted)"}">${esc(st)}</span></span>
+              <span class="cact-st" style="color:${a.success ? col : "var(--muted)"}">${esc(st)}${
+                stepMs(a) ? `<span class="cact-t">· ${dur(stepMs(a))}</span>` : ""}</span></span>
           </div>`;
       }).join("") + `</div>`;
       html += row(dot, head, acts);
