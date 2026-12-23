@@ -1245,17 +1245,19 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
     return out, hits
 
 
-def _parallel_tool_runs(mods, url, host, allow_internal, cookies, authz) -> dict:
+def _parallel_tool_runs(mods, url, host, allow_internal, cookies, authz, attempts=None) -> dict:
     """Run several independent modules' tool invocations CONCURRENTLY, returning
     {mod: result}. Only the subprocess/network wait overlaps; attempt building and
     emission stay with the caller (single-threaded), so the shared DB session and
-    the attempts list are never touched from a worker thread."""
+    the attempts list are never WRITTEN from a worker thread. `attempts` is only
+    READ (by _tool_invocation, e.g. searchsploit's service terms) and the batch is
+    launched after the prior phase's emission completes, so the list is stable."""
     import concurrent.futures as cf
     results: dict[str, dict] = {}
 
     def _work(mod):
         _, tool = MODULES[mod]
-        tgt, opts = _tool_invocation(tool, url, host, None)
+        tgt, opts = _tool_invocation(tool, url, host, attempts)
         return mod, _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
                                      cookies=cookies, auth_header=authz)
 
@@ -1363,6 +1365,33 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             _emit(attempts, a, on_attempt)
         run_set.add("recon_nmap")
         ran.append(("recon_nmap", hits))
+
+    # 1c) PARALLEL DISCOVERY + VULN — these scanners are independent of each other
+    #     and don't need the closed loop's adaptivity, so fire them concurrently
+    #     (like recon) instead of one-per-step with an LLM pick each. This cuts both
+    #     tool serialisation AND a next_action round-trip per module. They read the
+    #     recon evidence (searchsploit's terms), so this runs after the recon batch
+    #     + nmap, when `attempts` is stable. Targeted adaptivity is kept for the
+    #     EXPLOIT phase below, where picking the right tool actually matters.
+    mid = [m for m in candidates
+           if MODULES[m][0] in ("discovery", "vuln")
+           and MODULES[m][1] not in ("__builtin__", "__apiscan__") and m not in run_set]
+    if mid and not (cancelled and cancelled()):
+        res_map = _parallel_tool_runs(mid, url, host, allow_internal, cookies, authz, attempts)
+        for mod in sorted(mid, key=lambda m: PHASE_ORDER.index(MODULES[m][0])):
+            res = res_map.get(mod)
+            if res is None:
+                continue
+            a = _attempt_from_tool(mod, MODULES[mod][0], res, lang)
+            concl = _interpret(client, mod, res, lang)
+            if concl:
+                a.rationale = concl
+            if a.steps:
+                tag = "并行扫描 · " if lang == "zh" else "parallel scan · "
+                a.steps[0].note = tag + (a.steps[0].note or "")
+            _emit(attempts, a, on_attempt)
+            run_set.add(mod)
+            ran.append((mod, len(res.get("findings", []) or [])))
 
     # 2) CLOSED LOOP — each step the LLM re-reads the evidence gathered so far and
     #    picks the most valuable next module (from the whole toolbox), or declares
