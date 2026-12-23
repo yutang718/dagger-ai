@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from urllib.parse import urlparse
+
 from .. import auth, scoring, taxonomy
 from ..db import get_session
-from ..models import Attempt, Campaign, Finding, Run, Step
+from ..models import Attempt, Campaign, Finding, Run, Step, Target
 from .runtime import scheduler
 
 router = APIRouter()
@@ -62,6 +64,51 @@ def run_detail(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_sessi
     out_findings.sort(key=lambda x: (x["cvss"], taxonomy.SEVERITY_SCORE.get(x["severity"], 0)),
                       reverse=True)
     return {"run": dict(_run_brief(r), target_id=target_id), "attempts": out_attempts, "findings": out_findings}
+
+
+class _Step:
+    __slots__ = ("response", "note")
+    def __init__(self, response, note):
+        self.response = response or ""
+        self.note = note or ""
+
+
+class _Attempt:
+    __slots__ = ("technique", "phase", "objective", "steps", "findings")
+
+
+@router.get("/api/runs/{rid}/world")
+def run_world(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_session)):
+    """The engagement world model for a run — the structured map (services,
+    credentials held, untried credential-spray opportunities) the operator built
+    from this run's evidence. Rebuilt from the persisted attempts; secrets masked."""
+    record = db.execute(select(Run, Target.endpoint)
+                        .join(Campaign, Run.campaign_id == Campaign.id)
+                        .join(Target, Campaign.target_id == Target.id)
+                        .where(Run.id == rid)).first()
+    if not record:
+        raise HTTPException(404, "run not found")
+    _run, endpoint = record
+    attempts = db.scalars(select(Attempt).where(Attempt.run_id == rid).order_by(Attempt.id)).all()
+    steps_by_attempt = {}
+    for s in db.scalars(select(Step).join(Attempt, Step.attempt_id == Attempt.id)
+                        .where(Attempt.run_id == rid).order_by(Step.attempt_id, Step.idx, Step.id)):
+        steps_by_attempt.setdefault(s.attempt_id, []).append(s)
+    findings_by_attempt = {}
+    for f in db.scalars(select(Finding).where(Finding.run_id == rid)):
+        findings_by_attempt.setdefault(f.attempt_id, []).append(
+            {"title": f.title or "", "evidence": f.evidence or "", "owasp": f.owasp or ""})
+    recs = []
+    for a in attempts:
+        r = _Attempt()
+        r.technique, r.phase, r.objective = a.technique or "", a.phase or "", a.objective or ""
+        r.steps = [_Step(s.response, s.note) for s in steps_by_attempt.get(a.id, [])]
+        r.findings = findings_by_attempt.get(a.id, [])
+        recs.append(r)
+    from ..world import WorldModel
+    host = (urlparse(endpoint).hostname if endpoint and "://" in endpoint
+            else (endpoint or "").split("/")[0].split(":")[0]) or "target"
+    return WorldModel.from_attempts(recs, host).to_public()
 
 
 @router.post("/api/runs/{rid}/stop")

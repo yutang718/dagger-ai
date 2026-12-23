@@ -263,6 +263,17 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .gedge{stroke:var(--edge);stroke-width:1.6;fill:none}
 .gedge.ok{stroke:var(--crit);stroke-width:2.4}
 
+/* world model panel: assets / credentials / untried-spray chaining */
+.wm-sec{margin:10px 0}
+.wm-h{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:700;margin-bottom:7px}
+.wm-chips{display:flex;flex-wrap:wrap;gap:6px}
+.wm-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-family:var(--mono);
+  background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:3px 9px;color:var(--ink)}
+.wm-chip.auth{border-color:color-mix(in srgb,var(--accent) 50%,var(--line))}
+.wm-chip.cred{border-color:color-mix(in srgb,var(--high) 50%,var(--line));color:var(--high)}
+.wm-spray{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0}
+.wm-arrow{color:var(--muted);font-weight:700}
+
 /* live monitor */
 .mon-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .live-dot{width:10px;height:10px;border-radius:50%;background:var(--crit);

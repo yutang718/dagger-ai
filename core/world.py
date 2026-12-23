@@ -259,3 +259,19 @@ class WorldModel:
             return ""
         header = L("[WORLD MODEL — structured state]", "[世界模型 — 结构化状态]")
         return (header + "\n" + "\n".join(out))[:cap]
+
+    def to_public(self) -> dict:
+        """JSON projection for the console. Secrets are masked — the UI only shows
+        that a credential exists and where it might apply, never its plaintext."""
+        by_cred: dict = {}
+        for c, s in self.untried_sprays():
+            by_cred.setdefault(c.key, {"cred": _mask_label(c), "targets": []})["targets"].append(s.label)
+        return {
+            "host": self.host,
+            "services": [{"label": s.label, "port": s.port, "name": s.name, "auth": s.is_auth}
+                         for s in self.service_list()],
+            "credentials": [{"label": _mask_label(c), "username": c.username, "source": c.source,
+                             "kind": c.kind, "origin": c.origin} for c in self.credentials.values()],
+            "sprays": [{"cred": v["cred"], "targets": sorted(set(v["targets"]))}
+                       for v in by_cred.values()],
+        }

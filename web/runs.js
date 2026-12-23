@@ -57,6 +57,7 @@ function renderRun(d){
     <div class="panel"><h3>${t("run.graphTitle")}</h3>
       <div id="graph"></div>
       <p class="no" style="font-size:12px;margin-top:8px">${t("run.graphNote")}</p></div>
+    <div class="panel" id="world-panel" hidden></div>
     <div class="panel"><h3>${t("run.findingsTitle",{n:dedupFindings(d.findings).length})}</h3>
       <div class="scrollbox">${findingsList(d.findings)}</div></div>
     <div class="panel"><h3>${t("run.phasesTitle")}</h3>${phaseGroups(steps)}</div>
@@ -81,6 +82,28 @@ function renderRun(d){
     openAttempt(d.attempts.find(a=>a.id==tr.dataset.att)); });
   main().querySelectorAll("[data-find]").forEach(c=>c.onclick=()=>{
     openFinding(d.findings.find(x=>x.id==c.dataset.find)); });
+  // World model: the structured map (services / credentials held / untried
+  // credential-spray chaining opportunities) the operator built this run.
+  const wp = $("#world-panel");
+  if(wp) api(`/runs/${r.id}/world`).then(w=>{
+    const html = worldPanel(w);
+    if(html){ wp.innerHTML = html; wp.hidden = false; } else wp.remove();
+  }).catch(()=>wp.remove());
+}
+function worldPanel(w){
+  if(!w || (!(w.services||[]).length && !(w.credentials||[]).length)) return "";
+  const chips = (arr,cls)=>arr.map(x=>`<span class="wm-chip ${cls}">${esc(x)}</span>`).join("");
+  const sec = (title,inner)=>inner?`<div class="wm-sec"><div class="wm-h">${title}</div>${inner}</div>`:"";
+  const services = chips((w.services||[]).map(s=>s.label),"") && `<div class="wm-chips">${
+    (w.services||[]).map(s=>`<span class="wm-chip${s.auth?' auth':''}">${esc(s.label)}</span>`).join("")}</div>`;
+  const creds = (w.credentials||[]).length?`<div class="wm-chips">${
+    (w.credentials||[]).map(c=>`<span class="wm-chip cred">${esc(c.label)}</span>`).join("")}</div>`:"";
+  const sprays = (w.sprays||[]).length?(w.sprays||[]).map(s=>
+    `<div class="wm-spray"><span class="wm-chip cred">${esc(s.cred)}</span><span class="wm-arrow">→</span>${
+      chips(s.targets,"")}</div>`).join(""):"";
+  return `<h3>${t("world.title")}</h3>
+    <p class="no" style="font-size:12px;margin:-6px 0 14px">${t("world.note")}</p>
+    ${sec(t("world.services"),services)}${sec(t("world.creds"),creds)}${sec(t("world.sprays"),sprays)}`;
 }
 function playbookPanel(title, a){
   const s=(a.steps&&a.steps[0])||{};
