@@ -149,7 +149,9 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                 attacker.client, on_attempt=_emit_host,
                 cancelled=cancel.is_set, lang=lang,
                 cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
-                relogin=_relogin, verify_url=_verify_url)
+                relogin=_relogin, verify_url=_verify_url,
+                action_tier=getattr(campaign, "action_tier", "") or "",
+                scan_profile=getattr(campaign, "scan_profile", "") or "")
         else:
             for probe_id in (campaign.probes or []):
                 if cancel.is_set():

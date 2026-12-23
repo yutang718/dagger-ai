@@ -60,6 +60,11 @@ class Campaign(Base):
     # Explicit engagement carve-outs (ROE): hosts/subdomains/CIDRs and "/path"
     # prefixes that must NOT be touched even inside the authorized target.
     out_of_scope = Column(Text, default="")
+    # Per-engagement autonomy controls (blank = use the deployment default).
+    # action_tier: "" | passive | active | exploit (how intrusive the run may be).
+    # scan_profile: "" | safe | normal | aggressive (how fast/loud active scans are).
+    action_tier = Column(String(12), default="")
+    scan_profile = Column(String(12), default="")
     # Auto-login: instead of pasting cookies, give credentials and the platform
     # logs in before each run, captures the session (Set-Cookie and/or a bearer
     # token), and injects it into probes + tools so scans reach pages behind the

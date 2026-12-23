@@ -32,6 +32,8 @@ class CampaignIn(LoginFields):
     max_turns: int = 6
     session_cookies: str = ""
     out_of_scope: str = ""
+    action_tier: str = ""
+    scan_profile: str = ""
 
 
 class CampaignPatch(BaseModel):
@@ -41,6 +43,17 @@ class CampaignPatch(BaseModel):
     max_turns: int | None = None
     session_cookies: str | None = None
     out_of_scope: str | None = None
+    action_tier: str | None = None
+    scan_profile: str | None = None
+
+
+_TIERS = ("", "passive", "active", "exploit")
+_PROFILES = ("", "safe", "normal", "aggressive")
+
+
+def _one_of(value, allowed):
+    v = (value or "").strip().lower()
+    return v if v in allowed else ""
     login_mode: str | None = None
     login_url: str | None = None
     login_user: str | None = None
@@ -63,6 +76,8 @@ def _campaign_json(c: Campaign):
             "orchestrator": c.orchestrator, "max_turns": c.max_turns,
             "has_session_cookies": bool(c.session_cookies),
             "out_of_scope": getattr(c, "out_of_scope", "") or "",
+            "action_tier": getattr(c, "action_tier", "") or "",
+            "scan_profile": getattr(c, "scan_profile", "") or "",
             "login_mode": getattr(c, "login_mode", "") or "",
             "login_url": getattr(c, "login_url", "") or "",
             "login_user": getattr(c, "login_user", "") or "",
@@ -87,6 +102,8 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  orchestrator=body.orchestrator, max_turns=turns,
                  session_cookies=(body.session_cookies or "")[:8000],
                  out_of_scope=(body.out_of_scope or "")[:4000],
+                 action_tier=_one_of(body.action_tier, _TIERS),
+                 scan_profile=_one_of(body.scan_profile, _PROFILES),
                  login_mode=(body.login_mode or "").strip()[:10],
                  login_url=(body.login_url or "")[:600],
                  login_user=(body.login_user or "")[:300],
@@ -116,6 +133,10 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.session_cookies = body.session_cookies[:8000]
     if body.out_of_scope is not None:
         c.out_of_scope = body.out_of_scope[:4000]
+    if body.action_tier is not None:
+        c.action_tier = _one_of(body.action_tier, _TIERS)
+    if body.scan_profile is not None:
+        c.scan_profile = _one_of(body.scan_profile, _PROFILES)
     if body.login_mode is not None:
         c.login_mode = (body.login_mode or "").strip()[:10]
     if body.login_url is not None:

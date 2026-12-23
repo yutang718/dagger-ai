@@ -16,7 +16,13 @@ is "exploit" (today's behaviour); lower it for a safe or recon-only run.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 TIERS = ["passive", "active", "exploit"]
+
+# Per-engagement ceiling, set on a context var for the run's thread (engine).
+# None falls back to the deployment default (config.MAX_ACTION_TIER).
+current_tier: ContextVar = ContextVar("engagement_action_tier", default=None)
 
 # Tool (tool-runner REGISTRY key) → tier. Unlisted tools default to "active".
 TOOL_TIER = {
@@ -51,5 +57,6 @@ def allowed(tier: str, max_tier: str) -> bool:
 
 def max_tier() -> str:
     from . import config
-    t = (getattr(config, "MAX_ACTION_TIER", "") or "exploit").strip().lower()
+    t = (current_tier.get() or getattr(config, "MAX_ACTION_TIER", "") or "exploit")
+    t = str(t).strip().lower()
     return t if t in TIERS else "exploit"

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import time
+from contextvars import ContextVar
 from urllib.parse import urlparse
 
 from . import access
@@ -92,6 +93,10 @@ MODULE_META = {
 # Tools that work against a bare IP or a whole network/CIDR (host vuln scanning),
 # vs. the web-path tools that need a single HTTP URL.
 NETWORK_TOOLS = {"nmap", "naabu", "httpx", "nuclei"}
+
+# Per-engagement scan profile (safe/normal/aggressive), set on a context var for
+# the run's thread. None falls back to the deployment default (config.SCAN_PROFILE).
+current_profile: ContextVar = ContextVar("engagement_scan_profile", default=None)
 
 # Service/product + version banner, e.g. "Apache httpd 2.2.8", used to seed
 # searchsploit from what recon/fingerprint observed.
@@ -214,7 +219,7 @@ def _gated_run(tool, *args, **kwargs):
                                  f"this run's ceiling is '{maxt}' — not executed"]}
     # Apply the engagement's rate/stealth profile to every tool run.
     opts = dict(kwargs.get("options") or {})
-    opts.setdefault("profile", config.SCAN_PROFILE)
+    opts.setdefault("profile", current_profile.get() or config.SCAN_PROFILE)
     kwargs["options"] = opts
     runner = tools_client.run
     return runner(tool, *args, **kwargs)
@@ -284,7 +289,7 @@ def _select_for_target(chosen, host):
 
 def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMClient | None = None,
                    on_attempt=None, cancelled=None, lang="en", cookies="", authz="", prior_profile="",
-                   relogin=None, verify_url=""):
+                   relogin=None, verify_url="", action_tier="", scan_profile=""):
     """Dispatch: an LLM-driven closed loop when an attacker LLM is online
     (plan → choose next action from results → execute → validate → re-plan →
     summarise), else the deterministic default playbook.
@@ -295,6 +300,13 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
     operator's UI language, so the plan/conclusions/validation/summary come back
     in Chinese or English to match the console."""
     client = client or LLMClient.attacker()
+    # Per-engagement autonomy controls (blank → deployment default). Set on this
+    # run's thread so the tool gate and rate/stealth profile pick them up.
+    if action_tier:
+        from . import policy
+        policy.current_tier.set(action_tier)
+    if scan_profile:
+        current_profile.set(scan_profile)
     url, host = _url_and_host(endpoint)
     ck = tools_client.cookie_header(cookies)
     verify_url = verify_url or url

@@ -52,6 +52,26 @@ function campaignForm(ts, existing){
     <textarea id="c-cookies" rows="3" placeholder="${t("campaignForm.cookiesPh")}" style="font-family:var(--mono);font-size:12px"></textarea>
     <label>${t("campaignForm.outOfScope")} <span class="no" style="font-weight:400">${t("campaignForm.outOfScopeHint")}</span></label>
     <textarea id="c-oos" rows="2" placeholder="${t("campaignForm.outOfScopePh")}" style="font-family:var(--mono);font-size:12px"></textarea>
+    <div class="row" style="gap:12px">
+      <div style="flex:1;min-width:150px">
+        <label>${t("campaignForm.actionTier")} <span class="no" style="font-weight:400">${t("campaignForm.actionTierHint")}</span></label>
+        <select id="c-tier">
+          <option value="">${t("tier.default")}</option>
+          <option value="passive">${t("tier.passive")}</option>
+          <option value="active">${t("tier.active")}</option>
+          <option value="exploit">${t("tier.exploit")}</option>
+        </select>
+      </div>
+      <div style="flex:1;min-width:150px">
+        <label>${t("campaignForm.scanProfile")} <span class="no" style="font-weight:400">${t("campaignForm.scanProfileHint")}</span></label>
+        <select id="c-profile">
+          <option value="">${t("profile.default")}</option>
+          <option value="safe">${t("profile.safe")}</option>
+          <option value="normal">${t("profile.normal")}</option>
+          <option value="aggressive">${t("profile.aggressive")}</option>
+        </select>
+      </div>
+    </div>
     <label>${t("login.section")} <span class="no" style="font-weight:400">${t("login.hint")}</span></label>
     <select id="c-login-mode">
       <option value="">${t("login.off")}</option>
@@ -122,6 +142,8 @@ function campaignForm(ts, existing){
       $("#c-cookies").insertAdjacentHTML("afterend", '<label><input type="checkbox" id="clear-cookie"> '+t("settings.clear")+'</label>');
     }
     $("#c-oos").value = existing.out_of_scope||"";
+    $("#c-tier").value = existing.action_tier||"";
+    $("#c-profile").value = existing.scan_profile||"";
     $("#c-login-mode").value = existing.login_mode||"";
     $("#c-login-url").value = existing.login_url||"";
     $("#c-login-user").value = existing.login_user||"";
@@ -166,6 +188,7 @@ function campaignForm(ts, existing){
     const body={ name:$("#c-name").value||"Untitled", probes:chosen,
       orchestrator:$("#c-strat").value, session_cookies:$("#c-cookies").value||"",
       out_of_scope:$("#c-oos").value||"",
+      action_tier:$("#c-tier").value||"", scan_profile:$("#c-profile").value||"",
       max_turns: kind==="host" ? 12 : +($("#c-turns").value||4), ...loginBody(false) };
     if(ed && existing.has_session_cookies && !body.session_cookies && !$("#clear-cookie").checked) delete body.session_cookies;
     if(!ed) body.target_id=+$("#c-target").value;
