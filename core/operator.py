@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 from . import access
 
-from . import config, tools_client
+from . import config, tools_client, untrusted
 from .llm_client import ANALYTIC_TEMP, LLMClient
 from .probes import all_probes
 from .records import AttemptRec, StepRec
@@ -916,7 +916,8 @@ def _exploit_verification(url, attempts, lang="en", cookies="", authz="", allow_
 # Shared expert persona — a CREST-certified senior pentester's mindset: thinks
 # in attack chains and business impact, separates real exploitable issues from
 # noise, evidence-driven, never overstates confidence.
-_EXPERT = ("You are a CREST-certified (CCT APP & INF) senior penetration tester with 15+ years of "
+_EXPERT = (untrusted.BOUNDARY_RULE +
+           "You are a CREST-certified (CCT APP & INF) senior penetration tester with 15+ years of "
            "hands-on experience, working to the OWASP Testing Guide and PTES. You reason in attack "
            "chains and business impact, distinguish genuinely exploitable issues from noise, cite "
            "concrete evidence, and never overstate confidence. This is an AUTHORIZED, scoped engagement. ")
@@ -977,7 +978,8 @@ def _plan(client, url, host, chosen, lang="en", prior_profile=""):
                 f"Capability catalog (phase → modules you may use):\n{catalog}\n")
         if intel:
             user += ("\nPRIOR INTELLIGENCE on this target (accumulated from earlier scans — "
-                     "plan from this, don't re-discover what is already known):\n" + intel + "\n")
+                     "plan from this, don't re-discover what is already known):\n"
+                     + untrusted.wrap(intel, "prior intelligence") + "\n")
         else:
             user += "\nPRIOR INTELLIGENCE: none — this is a first look at the target.\n"
         out = client.complete(_PLAN_SYS + _lang_suffix(lang), user,
@@ -1000,7 +1002,7 @@ def _summary(client, host, attempts, lang="en", impact=""):
     allf = [f for a in attempts for f in a.findings]
     if client.online and allf:
         brief = "\n".join(f"- [{f.get('severity')}] {f.get('title')} ({f.get('owasp','')})" for f in allf[:40])
-        user = f"Host: {host}\nFindings:\n{brief}"
+        user = f"Host: {host}\nFindings:\n{untrusted.wrap(brief, 'findings from tool output')}"
         if impact:
             user += "\n\nPOST-EXPLOITATION IMPACT ASSESSMENT (realised impact of the proven foothold):\n" \
                     + impact.strip()[:2000]
@@ -1053,7 +1055,7 @@ def _next_action(client, url, host, remaining, ran, attempts=None, prior_profile
     catalog = _capability_catalog(remaining)
     ran_txt = "\n".join(f"  - {m}: {n} finding(s)" for m, n in ran) or "  (nothing run yet)"
     intel = (prior_profile or "").strip()
-    digest = _evidence_digest(attempts or [], host)
+    digest = untrusted.wrap(_evidence_digest(attempts or [], host), "scan evidence")
     plan = (plan or "").strip()
     user = f"Target: {url} (host {host})\nPhase order: {' -> '.join(PHASE_ORDER)}\n\n"
     if plan:
@@ -1070,7 +1072,8 @@ def _next_action(client, url, host, remaining, ran, attempts=None, prior_profile
              f"Already run this engagement:\n{ran_txt}\n\n"
              f"EVIDENCE gathered this run:\n{digest}\n")
     if intel:
-        user += "\nPRIOR INTELLIGENCE on this target (earlier scans):\n" + intel + "\n"
+        user += ("\nPRIOR INTELLIGENCE on this target (earlier scans):\n"
+                 + untrusted.wrap(intel, "prior intelligence") + "\n")
     user += ("\nChoose the next module id that best advances the plan now, or answer done=true if the "
              "plan's attack paths are exhausted and nothing in the evidence warrants further action.")
     data = client.complete_json(_NEXT_SYS, user)
@@ -1091,11 +1094,11 @@ def _replan(client, url, host, plan, attempts, lang="en", prior_profile=""):
     at the first-look plan. Returns the revised plan text (or the original on failure)."""
     if not (client and client.online):
         return plan
-    digest = _evidence_digest(attempts or [], host, lang)
+    digest = untrusted.wrap(_evidence_digest(attempts or [], host, lang), "scan evidence")
     user = (f"Target: {url} (host {host})\n\nYOUR ORIGINAL PLAN:\n{(plan or '')[:6000]}\n\n"
             f"NEW EVIDENCE gathered so far this run:\n{digest}\n")
     if prior_profile:
-        user += "\nPRIOR INTELLIGENCE:\n" + prior_profile.strip()[:4000] + "\n"
+        user += "\nPRIOR INTELLIGENCE:\n" + untrusted.wrap(prior_profile.strip()[:4000], "prior intelligence") + "\n"
     out = client.complete(_REPLAN_SYS + _lang_suffix(lang), user,
                           temperature=ANALYTIC_TEMP, max_tokens=2048)
     return out.strip() or plan
@@ -1108,7 +1111,7 @@ def _validate(client, host, attempts, lang="en", impact="") -> str:
     brief = "\n".join(
         f"- [{f.get('severity')}] {f.get('title')} ({f.get('owasp','')}) "
         f"evidence: {str(f.get('evidence',''))[:80]}" for f in allf[:40])
-    user = f"Host: {host}\nFindings:\n{brief}"
+    user = f"Host: {host}\nFindings:\n{untrusted.wrap(brief, 'findings from tool output')}"
     if impact:
         user += "\n\nPOST-EXPLOITATION IMPACT ASSESSMENT (realised impact of the proven foothold):\n" \
                 + impact.strip()[:2000]
@@ -1139,7 +1142,8 @@ def _impact(client, host, attempts, lang="en") -> str:
         return ""
     brief = "\n".join(f"- [{f.get('severity')}] {f.get('title')} — {str(f.get('evidence',''))[:130]}"
                       for f in conf[:30])
-    out = client.complete(_IMPACT_SYS + _lang_suffix(lang), f"Host: {host}\nConfirmed findings:\n{brief}",
+    out = client.complete(_IMPACT_SYS + _lang_suffix(lang),
+                          f"Host: {host}\nConfirmed findings:\n{untrusted.wrap(brief, 'findings from tool output')}",
                           temperature=ANALYTIC_TEMP, max_tokens=2048)
     return out.strip()
 
@@ -1177,7 +1181,7 @@ def _interpret(client, mod, res, lang="en") -> str:
     obs = res.get("observations", []) or []
     fbrief = "; ".join(f"{f.get('severity')}: {f.get('title')}" for f in findings[:12]) \
         or "no confirmed findings"
-    obrief = "\n".join(obs[:16])[:800]
+    obrief = untrusted.wrap("\n".join(obs[:16])[:800], "tool output")
     out = client.complete(
         _INTERP_SYS + _lang_suffix(lang),
         f"Tool: {name}\nConfirmed findings: {fbrief}\nObservations:\n{obrief}\n\n"

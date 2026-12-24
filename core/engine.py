@@ -70,6 +70,10 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         # Per-engagement token meter (visible to every LLM call in this thread).
         from .llm_client import new_meter
         meter = new_meter()
+        # Fresh trust-boundary nonce for this engagement: attacker-controlled tool
+        # output / target responses are fenced with it before entering any prompt.
+        from . import untrusted
+        untrusted.reset()
         attacker = AttackerAgent()
         tclient = TargetClient(target)
         # Engagement scope (ROE): the target is in bounds; the campaign's
