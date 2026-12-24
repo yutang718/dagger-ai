@@ -81,6 +81,7 @@ def build_report(db, target: Target, run_id=None, baseline_id=None) -> dict:
     selected = [all_runs[run_id]] if run_id else list(all_runs.values())
     scope = "compare" if baseline_id else ("single" if run_id else "history")
     history = risks.events(db, target.id)
+    retest_map = risks.latest_retests(db, target.id)
     findings, missing = [], []
     changes = Counter()
     for key, rows in risks.observations(db, target.id).items():
@@ -105,6 +106,7 @@ def build_report(db, target: Target, run_id=None, baseline_id=None) -> dict:
                   count=len({item.run_id for item in group}),
                   first_run_id=min(item.run_id for item in group),
                   last_run_id=max(item.run_id for item in group),
+                  retest=retest_map.get(key),
                   **risks.lifecycle(rows, history[key]))
         if baseline_id:
             fd["change"] = "persistent" if current and prior else ("new" if current else "not_seen")

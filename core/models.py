@@ -166,6 +166,23 @@ class Finding(Base):
     run = relationship("Run", back_populates="findings")
 
 
+class Retest(Base):
+    """A re-check of one risk (ARTEX-style retester): re-runs the finding's
+    originating tool module and records whether it is still reproducible, so a
+    single finding can be verified without re-running the whole campaign.
+    Append-only — the newest row for a (target, risk) is the current verdict."""
+    __tablename__ = "retests"
+    id = Column(Integer, primary_key=True)
+    target_id = Column(Integer, ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    risk_id = Column(String(64), index=True)
+    outcome = Column(String(16), default="cannot_confirm")  # reproducible|not_reproduced|cannot_confirm
+    module = Column(String(40), default="")
+    detail = Column(RedactedText, default="")    # human-readable verdict reason
+    evidence = Column(RedactedText, default="")  # fresh proof when still reproducible
+    actor = Column(String(200), default="")
+    created_at = Column(DateTime, default=utc_now)
+
+
 class RiskEvent(Base):
     """Append-only target risk decisions. Revision prevents lost updates."""
     __tablename__ = "risk_events"

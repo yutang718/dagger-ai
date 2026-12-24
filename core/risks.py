@@ -8,9 +8,19 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from .models import Campaign, Finding, RiskEvent, Run, Target
+from .models import Campaign, Finding, Retest, RiskEvent, Run, Target
 
 CLOSED = {"fixed", "verified", "false_positive", "accepted"}
+
+
+def latest_retests(db, tid):
+    """Newest retest verdict per risk for a target: {risk_id: {...}}."""
+    out = {}
+    for r in db.scalars(select(Retest).where(Retest.target_id == tid).order_by(Retest.id)):
+        out[r.risk_id] = {"outcome": r.outcome, "module": r.module, "detail": r.detail,
+                          "evidence": r.evidence, "actor": r.actor,
+                          "created_at": r.created_at.isoformat() + "Z"}
+    return out
 
 
 def fingerprint(f, endpoint):

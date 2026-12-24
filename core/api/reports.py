@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import auth, report, risks
+from .. import auth, report, retester, risks
 from ..db import get_session
 from ..models import Target
 
@@ -21,6 +21,21 @@ class RiskChange(BaseModel):
     note: str = Field(default="", max_length=2000)
     revision: int = Field(ge=0)
     observed_id: int = Field(gt=0)
+
+
+@router.post("/api/targets/{tid}/risks/{risk_id}/retest")
+def retest_risk(tid: int, risk_id: str, actor: str = auth.auth_dep,
+                db: Session = Depends(get_session)):
+    """Re-run this risk's originating check and record whether it still
+    reproduces. Synchronous — one bounded tool run — so the caller gets the
+    verdict back directly."""
+    target = db.get(Target, tid)
+    if not target:
+        raise HTTPException(status_code=404, detail="target not found")
+    try:
+        return retester.retest(db, target, risk_id, actor=actor)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="risk not found")
 
 
 @router.patch("/api/targets/{tid}/risks/{risk_id}")

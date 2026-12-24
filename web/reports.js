@@ -123,6 +123,14 @@ function renderReport(rep,query){
   paint();
 }
 
+function retestHtml(rt){
+  if(!rt) return "";
+  const cls={reproducible:"sev-high",not_reproduced:"sev-low",cannot_confirm:"sev-info"}[rt.outcome]||"sev-info";
+  return `<div class="risk-entry"><span class="badge ${cls}">${riskText("rt_"+rt.outcome)}</span>${
+    rt.module?` · <span class="mono">${esc(rt.module)}</span>`:""} · ${esc(new Date(rt.created_at).toLocaleString())}
+    ${rt.detail?`<p>${esc(rt.detail)}</p>`:""}${rt.evidence?`<pre class="evidence">${esc(rt.evidence)}</pre>`:""}</div>`;
+}
+
 function riskDrawer(rep,f){
   const R=riskText;
   openDrawer(`<button class="close-x ghost" data-close-drawer>×</button>
@@ -136,6 +144,11 @@ function riskDrawer(rep,f){
       <p class="no">${R("stateHint")}</p>
       <button type="submit">${R("save")}</button> <span role="alert" class="err"></span>
     </form>
+    <div class="retest-box">
+      <button class="ghost sm" id="retest-btn">${R("retest")}</button>
+      <span class="no" style="font-size:12px">${R("retestHint")}</span>
+      <div id="retest-out">${retestHtml(f.retest)}</div>
+    </div>
     <h3>${R("observed")}</h3>
     <div class="scrollbox">${(f.observations||[]).map(item=>`<div class="risk-observation">
       <button class="ghost sm" data-observation="${item.run_id}">#${item.run_id}</button>
@@ -148,6 +161,16 @@ function riskDrawer(rep,f){
   $("#drawer-body").querySelectorAll("[data-observation]").forEach(button=>{
     button.onclick=()=>openReport(rep.target.id,button.dataset.observation);
   });
+  const rbtn=$("#retest-btn");
+  if(rbtn) rbtn.onclick=async()=>{
+    rbtn.disabled=true; const label=rbtn.textContent; rbtn.textContent=riskText("retesting");
+    try{
+      const v=await api(`/targets/${rep.target.id}/risks/${f.risk_id}/retest`,{method:"POST"});
+      const out=$("#retest-out"); if(out) out.innerHTML=retestHtml(v);
+      f.retest=v;
+    }catch(error){ toast(error.message||"retest failed"); }
+    finally{ rbtn.disabled=false; rbtn.textContent=label; }
+  };
   const form=$("#risk-edit");
   const required=()=>{ form.elements.note.required=["fixed","verified","accepted","false_positive"].includes(form.elements.status.value); };
   form.elements.status.onchange=required;
