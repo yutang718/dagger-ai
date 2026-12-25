@@ -133,6 +133,16 @@ class LLMClient:
         return cls(cfg["provider"], cfg["base_url"], cfg["api_key"], cfg["model"],
                    cfg["api_version"])
 
+    @classmethod
+    def fast(cls) -> "LLMClient":
+        # Optional fast/cheap model for the mechanical, high-frequency operator
+        # calls (next-action picks, one-line tool interpretations). Follows the
+        # attacker unless configured independently (see settings.llm_config).
+        from . import settings
+        cfg = settings.llm_config("fast")
+        return cls(cfg["provider"], cfg["base_url"], cfg["api_key"], cfg["model"],
+                   cfg.get("api_version", ""))
+
     @property
     def online(self) -> bool:
         return config.provider_online(self.provider, self.api_key, self.base_url)

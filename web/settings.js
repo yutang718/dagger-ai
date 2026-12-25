@@ -3,30 +3,32 @@ import { S, main, t, $, esc, toast, refreshAttackerPill } from "./shared.js";
 
 /* ---------- settings (LLM config) ---------- */
 async function viewSettings(){
-  const roles = ["attacker","judge"];
+  const roles = ["attacker","judge","fast"];
+  const LABEL = {attacker:"Attacker", judge:"Judge", fast:"Fast"};
   const endpoint = (role, test=false) => "/settings/llm"+(test?"/test":"")+"?role="+role;
-  const [attacker,judge] = await Promise.all(roles.map(role=>api(endpoint(role))));
+  const cfgs = Object.fromEntries(await Promise.all(roles.map(async r=>[r, await api(endpoint(r))])));
   if(S.view!=="settings") return;
   main().innerHTML = `<h1>${t("settings.title")}</h1>
     <p class="lead">${t("settings.lead")}</p>
     <div class="grid2 model-grid">${roles.map(r=>`<section class="panel" id="model-${r}"></section>`).join("")}</div>`;
   const panels = Object.fromEntries(roles.map(r=>[r,$("#model-"+r)]));
   function render(role,cfg){
-    const panel = panels[role], isJudge = role==="judge";
+    const panel = panels[role], isJudge = role==="judge", isSecondary = role!=="attacker";
     const tr = key=>t("settings."+key);
+    const modeOpts = isJudge ? ["follow","independent","offline"] : ["follow","independent"];
     const providers = ["openai","deepseek","azure","anthropic"];
-    if(!isJudge) providers.unshift("offline");
+    if(!isSecondary) providers.unshift("offline");
     const options = (values,selected,label)=>values.map(v=>
       `<option value="${v}" ${v===selected?"selected":""}>${label(v)}</option>`).join("");
     const independent = cfg.mode==="independent";
     const field = (id,key,value,type="text")=>`<label>${tr(key)}
       <input name="${id}" type="${type}" autocomplete="${type==="password"?"new-password":"off"}"
         value="${esc(independent?value:"")}"></label>`;
-    panel.innerHTML = `<h3>${isJudge?"Judge":"Attacker"} · ${tr(role)}</h3>
+    panel.innerHTML = `<h3>${LABEL[role]} · ${tr(role)}</h3>
       <p class="no">${tr(role+"Note")}</p>
       <small>${tr("source")} · ${tr(cfg.source==="console"?"srcConsole":"srcEnv")}</small>
       <form>
-        ${isJudge?`<label>${tr("mode")}<select name="mode">${options(["follow","independent","offline"],cfg.mode,tr)}</select></label>`:""}
+        ${isSecondary?`<label>${tr("mode")}<select name="mode">${options(modeOpts,cfg.mode,tr)}</select></label>`:""}
         <div data-config>
           <label>${tr("provider")}<select name="provider">${options(providers,independent?cfg.provider:"",
             v=>tr("provider"+v[0].toUpperCase()+v.slice(1)))}</select></label>
@@ -48,7 +50,7 @@ async function viewSettings(){
       </form>`;
     const q = sel=>panel.querySelector(sel), form=q("form"), f=form.elements;
     const status=q("[role=status]"), test=q("[data-test]"), reset=q("[data-reset]");
-    const mode=()=>isJudge?f.mode.value:"independent";
+    const mode=()=>isSecondary?f.mode.value:"independent";
     function paint(dirty){
       const p=f.provider.value;
       panel.dataset.dirty=String(dirty);
@@ -69,17 +71,19 @@ async function viewSettings(){
       f.api_key.value=f.base_url.value=f.model.value=f.api_version.value="";
       paint(true);
     };
+    const secondaries = roles.filter(r=>r!=="attacker");
     async function apply(method,body){
-      if(role==="attacker" && panels.judge.dataset.dirty==="true"){
-        toast(tr("judgeFirst")); return;
+      if(role==="attacker" && secondaries.some(r=>panels[r].dataset.dirty==="true")){
+        toast(tr("secondaryFirst")); return;
       }
       panel.inert=true;
       try{
         const saved=await api(endpoint(role),{method,body:JSON.stringify(body)});
         render(role,saved);
-        if(!isJudge){
+        if(role==="attacker"){
           S.meta.llm=saved; S.meta.attacker_online=saved.online; refreshAttackerPill();
-          render("judge",await api(endpoint("judge")));
+          // Secondary roles can FOLLOW the attacker, so re-render them to reflect it.
+          for(const r of secondaries) render(r,await api(endpoint(r)));
         }
         toast(tr("saved"));
       }catch(e){ status.textContent=e.message; }
@@ -102,8 +106,7 @@ async function viewSettings(){
       finally{ panel.inert=false; }
     };
   }
-  render("attacker",attacker);
-  render("judge",judge);
+  roles.forEach(r=>render(r,cfgs[r]));
 }
 
 export { viewSettings };

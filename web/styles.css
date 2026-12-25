@@ -625,3 +625,9 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
   .mon-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .mon-tiles .mtile { overflow-wrap:anywhere; }
 }
+
+/* Three model cards (Attacker / Judge / Fast). Declared last so these win over
+   the generic .grid2 responsive rules regardless of source order above. */
+.model-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media (max-width:1100px) { .model-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:760px) { .model-grid { grid-template-columns:1fr; } }

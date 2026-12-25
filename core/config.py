@@ -55,6 +55,18 @@ JUDGE_API_KEY = _env("DAGGER_JUDGE_API_KEY", default="")
 JUDGE_MODEL = _env("DAGGER_JUDGE_MODEL", default="")
 JUDGE_API_VERSION = _env("DAGGER_JUDGE_API_VERSION", default="")
 
+# Optional SEPARATE *fast* LLM for the mechanical, high-frequency operator calls
+# (choosing the next module in the closed loop, and the one-line interpretation of
+# each tool's output). These dominate an engagement's serialized LLM time, so
+# routing them to a cheaper/faster model directly cuts wall-clock while the deep
+# reasoning (plan, re-plan, impact, validate, summary) and judging stay on the
+# primary models. Leave unset to follow the attacker model — behaviour unchanged.
+FAST_PROVIDER = _env("DAGGER_FAST_PROVIDER", default="")
+FAST_BASE_URL = _env("DAGGER_FAST_BASE_URL", default="")
+FAST_API_KEY = _env("DAGGER_FAST_API_KEY", default="")
+FAST_MODEL = _env("DAGGER_FAST_MODEL", default="")
+FAST_API_VERSION = _env("DAGGER_FAST_API_VERSION", default="")
+
 # OpenAI-compatible provider presets selectable from the console: pick the
 # provider and supply only the API token — base_url and model are prefilled.
 # "deepseek" is DeepSeek's cyber-security model served through FreeBuf's
@@ -117,7 +129,7 @@ MAX_TOOL_STEPS = int(_env("DAGGER_MAX_TOOL_STEPS", default="12"))
 # recon phase wall-clock sharply without adding host load of concern.
 PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 

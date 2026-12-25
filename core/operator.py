@@ -300,6 +300,15 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
     operator's UI language, so the plan/conclusions/validation/summary come back
     in Chinese or English to match the console."""
     client = client or LLMClient.attacker()
+    # Per-role model routing: the mechanical, high-frequency loop calls (choosing
+    # the next module, and the one-line interpretation of each tool's output) can
+    # run on a separate FAST/cheap model while the deep reasoning (plan, re-plan,
+    # impact, validate, summary) stays on the primary model. An unset or offline
+    # fast model reuses the primary client, so behaviour is unchanged until an
+    # operator configures one. These loop calls dominate serialized LLM time.
+    fast = LLMClient.fast()
+    if not fast.online:
+        fast = client
     # Per-engagement autonomy controls (blank → deployment default). Set on this
     # run's thread so the tool gate and rate/stealth profile pick them up.
     if action_tier:
@@ -313,7 +322,7 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
     if client.online:
         return _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                                    on_attempt, cancelled, lang, ck, authz, prior_profile,
-                                   relogin, verify_url)
+                                   relogin, verify_url, fast=fast)
     return _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
                                 on_attempt, cancelled, lang, ck, authz, prior_profile,
                                 relogin, verify_url)
@@ -1216,7 +1225,7 @@ def _scan_discovered(res, allow_internal, lang="en", cookies="", authz=""):
 
 
 def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", cookies="",
-                attempts=None, authz=""):
+                attempts=None, authz="", fast=None):
     """Run one module, attaching the LLM's reasoning for choosing it (as a step
     note) and a plain-language conclusion of the output (as the rationale).
     `attempts` (prior results) seeds tools like searchsploit that need context."""
@@ -1235,7 +1244,7 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
         a = _attempt_from_tool(mod, phase, res, lang)
         if a.steps and reason:
             a.steps[0].note = f"AI chose this — {reason} · " + a.steps[0].note
-        concl = _interpret(client, mod, res, lang)
+        concl = _interpret(fast or client, mod, res, lang)
         if concl:
             a.rationale = concl
         elif reason:
@@ -1291,7 +1300,10 @@ def _available_modules(host):
 
 def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                         on_attempt=None, cancelled=None, lang="en", cookies="", authz="",
-                        prior_profile="", relogin=None, verify_url=""):
+                        prior_profile="", relogin=None, verify_url="", fast=None):
+    # `fast` runs the mechanical loop calls (next-action, interpret); the deep
+    # reasoning stays on `client`. Unset → the primary client, i.e. no routing.
+    fast = fast or client
     attempts: list[AttemptRec] = []
     # Keep the authenticated session fresh across a long run (see _REAUTH_INTERVAL).
     _last_auth = [time.time()]
@@ -1347,7 +1359,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             if res is None:
                 continue
             a = _attempt_from_tool(mod, MODULES[mod][0], res, lang)
-            concl = _interpret(client, mod, res, lang)
+            concl = _interpret(fast, mod, res, lang)
             if concl:
                 a.rationale = concl
             if a.steps:
@@ -1364,7 +1376,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             and not (cancelled and cancelled())):
         recs, hits = _run_module("recon_nmap", url, host, allow_internal,
                                  "service/version detection on discovered open ports",
-                                 client, lang, cookies, attempts=attempts, authz=authz)
+                                 client, lang, cookies, attempts=attempts, authz=authz, fast=fast)
         for a in recs:
             _emit(attempts, a, on_attempt)
         run_set.add("recon_nmap")
@@ -1387,7 +1399,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             if res is None:
                 continue
             a = _attempt_from_tool(mod, MODULES[mod][0], res, lang)
-            concl = _interpret(client, mod, res, lang)
+            concl = _interpret(fast, mod, res, lang)
             if concl:
                 a.rationale = concl
             if a.steps:
@@ -1410,7 +1422,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
         remaining = [m for m in candidates if m not in run_set]
         if not remaining:
             break
-        decision = _next_action(client, url, host, remaining, ran, attempts, prior_profile,
+        decision = _next_action(fast, url, host, remaining, ran, attempts, prior_profile,
                                 plan_txt, decisions)
         done = bool(decision.get("done"))
         mod = (decision.get("module") or "").strip()
@@ -1435,7 +1447,7 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             reason = ("adaptive (pulled in from evidence): " + reason) if reason else \
                      "adaptive: pulled in based on evidence"
         recs, hits = _run_module(mod, url, host, allow_internal, reason, client, lang, cookies,
-                                 attempts=attempts, authz=authz)
+                                 attempts=attempts, authz=authz, fast=fast)
         for a in recs:
             _emit(attempts, a, on_attempt)
         ran.append((mod, hits))

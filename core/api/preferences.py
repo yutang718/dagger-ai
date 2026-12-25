@@ -12,7 +12,7 @@ router = APIRouter()
 
 
 # ----------------------------------------------------------------- settings
-ModelRole = Literal["attacker", "judge"]
+ModelRole = Literal["attacker", "judge", "fast"]
 
 
 class LLMSettingsIn(BaseModel):
@@ -48,7 +48,7 @@ def test_llm_settings(role: ModelRole = "attacker", _: str = auth.auth_dep):
     """Probe the configured attacker/judge LLM with a tiny completion so the
     operator gets immediate feedback that their endpoint/key works."""
     import time
-    client = LLMClient.judge() if role == "judge" else LLMClient.attacker()
+    client = {"judge": LLMClient.judge, "fast": LLMClient.fast}.get(role, LLMClient.attacker)()
     if not client.online:
         return {"ok": False, "online": False,
                 "detail": "No online provider configured — using the offline engine."}

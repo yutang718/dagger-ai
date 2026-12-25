@@ -34,7 +34,7 @@ def _put(key: str, value: dict[str, Any]) -> None:
 
 
 _FIELDS = ("provider", "base_url", "model", "api_version", "api_key")
-_KEYS = {"attacker": LLM_KEY, "judge": "llm_judge"}
+_KEYS = {"attacker": LLM_KEY, "judge": "llm_judge", "fast": "llm_fast"}
 
 
 def _environment(role):
@@ -49,6 +49,16 @@ def llm_config(role="attacker"):
     stored = _get(_KEYS[role])
     env = _environment(role)
     mode = "independent"
+    if role == "fast":
+        # The fast model is a plain secondary: it either FOLLOWS the attacker
+        # (default, so nothing changes until configured) or runs independently.
+        mode = stored.get("mode", "independent" if any(env.values()) else "follow")
+        if mode == "follow":
+            return dict(llm_config(), mode="follow", source="console" if stored else "environment")
+        cfg = {k: stored.get(k, env[k]) for k in _FIELDS}
+        if stored and "api_key" not in stored and _destination(cfg) != _destination(env):
+            cfg["api_key"] = ""
+        return dict(cfg, mode=mode, source="console" if stored else "environment")
     if role == "judge":
         mode = stored.get("mode", "independent" if any(env.values()) else "follow")
         if mode == "follow":
@@ -86,11 +96,12 @@ def set_llm_config(provider, base_url, model, api_key, api_version="", role="att
                    mode="independent"):
     from urllib.parse import urlsplit, parse_qsl
     if mode != "independent":
-        if role != "judge" or mode not in ("follow", "offline"):
+        valid = (role == "judge" and mode in ("follow", "offline")) or (role == "fast" and mode == "follow")
+        if not valid:
             raise ValueError("Invalid model mode")
         _put(_KEYS[role], {"mode": mode})
         return llm_config_public(role)
-    if provider not in _ALLOWED_PROVIDERS or (role == "judge" and provider == "offline"):
+    if provider not in _ALLOWED_PROVIDERS or (role in ("judge", "fast") and provider == "offline"):
         raise ValueError("Invalid provider")
     url = base_url.strip().rstrip("/")
     if url:
