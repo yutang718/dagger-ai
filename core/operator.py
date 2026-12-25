@@ -1034,22 +1034,6 @@ def _summary(client, host, attempts, lang="en", impact=""):
 
 
 # ============================================================ agentic loop
-_NEXT_SYS = (
-    _EXPERT + "You are EXECUTING the engagement attack plan tool-by-tool, adapting to real evidence. You "
-    "are given the ATTACK PLAN you drew up, the capability catalog of modules still available, the PRIOR "
-    "INTELLIGENCE on this target, and the EVIDENCE gathered so far this run. Advance the plan's highest "
-    "priority attack path that is not yet resolved; deviate from it only when the evidence makes a "
-    "different move clearly more valuable (say so in the reason). Choose the single most valuable NEXT "
-    "module — prioritise by what "
-    "the current evidence suggests is most likely exploitable and impactful, generally following the "
-    "kill-chain order (recon → fingerprint → discovery → vuln → exploit) but pulling a deeper/targeted "
-    "tool forward when evidence justifies it (e.g. a WordPress banner → cms_wpscan; a product+version → "
-    "exploits_searchsploit; discovered parameters → an injection validator; exposed auth services such as "
-    "SSH/MySQL/LDAP/RDP/FTP → bruteforce_hydra for a bounded weak/default-credential check). You MUST pick a module id "
-    "that appears in the catalog. Only answer done=true once the available high-value modules are "
-    "exhausted and nothing in the evidence warrants further action. "
-    'Reply ONLY with JSON: {"module": "<module_id>", "reason": "<one expert sentence>"} '
-    'or {"done": true, "reason": "<why the engagement is complete>"}.')
 _VAL_SYS = (
     _EXPERT + "VALIDATE the findings: for each, judge true-positive vs. needs-manual-verification "
     "vs. likely false-positive with brief reasoning; call out any ATTACK CHAINS (how findings "
@@ -1059,34 +1043,82 @@ _VAL_SYS = (
     + _PLAIN)
 
 
-def _next_action(client, url, host, remaining, ran, attempts=None, prior_profile="", plan="",
-                 decisions=None) -> dict:
+# A frontier is a SET of independent intents the planner judges can run at the
+# same time — the planner/worker + intent-queue pattern, scoped to the adaptive
+# loop. The planner emits the frontier; the worker pool (_run_frontier) overlaps
+# the tool waits; the new evidence "wakes" the planner for the next round.
+_FRONTIER_SYS = (
+    _EXPERT + "You are EXECUTING the engagement attack plan, now dispatching work in PARALLEL. You are "
+    "given the ATTACK PLAN you drew up, the capability catalog of modules still available, the PRIOR "
+    "INTELLIGENCE on this target, and the EVIDENCE gathered so far this run. Choose a FRONTIER: the most "
+    "valuable NEXT modules that are INDEPENDENT of one another — none needs another's result — so they "
+    "can safely run concurrently this round. Prefer the single highest-value move; add more ONLY when "
+    "they are genuinely independent and worth running now (e.g. several discovery/vuln scans of the same "
+    "surface). Do NOT batch a module whose choice or target depends on another module's output — leave "
+    "that for the next round, once this frontier's evidence arrives. Generally follow the kill-chain "
+    "order (recon → fingerprint → discovery → vuln → exploit), pulling a deeper/targeted tool forward "
+    "when evidence justifies it (a WordPress banner → cms_wpscan; a product+version → "
+    "exploits_searchsploit; discovered parameters → an injection validator; exposed auth services → "
+    "bruteforce_hydra for a bounded weak/default-credential check). Every module id MUST appear in the "
+    "catalog, and must not already have been run. Honour the frontier budget stated below. Only answer "
+    "done=true once the available high-value modules are exhausted and nothing in the evidence warrants "
+    "further action. "
+    'Reply ONLY with JSON: {"intents": [{"module": "<module_id>", "reason": "<one expert sentence>"}, '
+    '...]} or {"done": true, "reason": "<why the engagement is complete>"}.')
+
+
+def _plan_frontier(client, url, host, remaining, ran, attempts=None, prior_profile="", plan="",
+                   decisions=None, max_n=4) -> dict:
+    """Planner: from the live evidence, emit the next FRONTIER of independent
+    intents to run in parallel (or done=true): the live evidence, the plan, the
+    working memory of recent decisions, and prior intel — returning a SET rather
+    than a single pick. Runs on the fast model."""
     catalog = _capability_catalog(remaining)
     ran_txt = "\n".join(f"  - {m}: {n} finding(s)" for m, n in ran) or "  (nothing run yet)"
     intel = (prior_profile or "").strip()
     digest = untrusted.wrap(_evidence_digest(attempts or [], host), "scan evidence")
     plan = (plan or "").strip()
-    user = f"Target: {url} (host {host})\nPhase order: {' -> '.join(PHASE_ORDER)}\n\n"
+    user = (f"Target: {url} (host {host})\nPhase order: {' -> '.join(PHASE_ORDER)}\n"
+            f"Frontier budget: pick at most {max_n} INDEPENDENT module(s) to run in parallel this round.\n\n")
     if plan:
         user += "YOUR ATTACK PLAN for this engagement (execute it, adapt on evidence):\n" + plan[:6000] + "\n\n"
-    # Working memory: the agent's own recent moves and why, so it builds on its
-    # reasoning instead of re-deriving every step and does not loop on dead ends.
     if decisions:
         mem = "\n".join(
             f"  {i+1}. {d['mod']} — {d.get('reason','')[:160]} -> "
             f"{'FOUND ' + str(d['hits']) if d.get('hits') else 'nothing'}"
             for i, d in enumerate(decisions[-12:]))
         user += "YOUR RECENT DECISIONS (newest last — do not repeat a dead end):\n" + mem + "\n\n"
-    user += (f"Modules still available (pick one of these ids):\n{catalog}\n\n"
+    user += (f"Modules still available (pick only from these ids):\n{catalog}\n\n"
              f"Already run this engagement:\n{ran_txt}\n\n"
              f"EVIDENCE gathered this run:\n{digest}\n")
     if intel:
         user += ("\nPRIOR INTELLIGENCE on this target (earlier scans):\n"
                  + untrusted.wrap(intel, "prior intelligence") + "\n")
-    user += ("\nChoose the next module id that best advances the plan now, or answer done=true if the "
+    user += ("\nChoose the frontier — the independent modules to run now — or answer done=true if the "
              "plan's attack paths are exhausted and nothing in the evidence warrants further action.")
-    data = client.complete_json(_NEXT_SYS, user)
+    data = client.complete_json(_FRONTIER_SYS, user)
     return data or {}
+
+
+def _run_frontier(client, fast, frontier, url, host, allow_internal, cookies, authz, attempts, lang):
+    """Worker pool: execute a planner frontier. The tool-bound modules' subprocess
+    / network waits are OVERLAPPED through _parallel_tool_runs; attempt building,
+    interpretation and emission then happen serially on the caller's thread (so
+    the usage meter and the DB stay single-threaded, like the recon/discovery
+    batches). `frontier` is [(mod, reason)]; returns [(mod, reason, recs, hits)]
+    in kill-chain order."""
+    mods = [m for m, _ in frontier]
+    reasons = {m: r for m, r in frontier}
+    tool_mods = [m for m in mods if MODULES[m][1] not in ("__builtin__", "__apiscan__")]
+    res_map = (_parallel_tool_runs(tool_mods, url, host, allow_internal, cookies, authz, attempts)
+               if tool_mods else {})
+    out = []
+    for m in sorted(mods, key=lambda x: PHASE_ORDER.index(MODULES[x][0])):
+        recs, hits = _run_module(m, url, host, allow_internal, reasons.get(m, ""), client, lang,
+                                 cookies, attempts=attempts, authz=authz, fast=fast,
+                                 pre_res=res_map.get(m))
+        out.append((m, reasons.get(m, ""), recs, hits))
+    return out
 
 
 _REPLAN_SYS = (_EXPERT +
@@ -1225,10 +1257,13 @@ def _scan_discovered(res, allow_internal, lang="en", cookies="", authz=""):
 
 
 def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", cookies="",
-                attempts=None, authz="", fast=None):
+                attempts=None, authz="", fast=None, pre_res=None):
     """Run one module, attaching the LLM's reasoning for choosing it (as a step
     note) and a plain-language conclusion of the output (as the rationale).
-    `attempts` (prior results) seeds tools like searchsploit that need context."""
+    `attempts` (prior results) seeds tools like searchsploit that need context.
+    `pre_res` is a tool result already fetched by the parallel worker pool (the
+    frontier executor) — when given, the subprocess/network wait has happened in
+    a worker thread, so we skip the serial tool run and just build from it."""
     phase, tool = MODULES[mod]
     out = []
     if tool == "__builtin__":
@@ -1238,9 +1273,12 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
         out = _api_attempts(url, lang, cookies, authz, allow_internal)
         hits = sum(1 for a in out if a.success)
     else:
-        tgt, opts = _tool_invocation(tool, url, host, attempts)
-        res = _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
-                               cookies=cookies, auth_header=authz)
+        if pre_res is not None:
+            res = pre_res
+        else:
+            tgt, opts = _tool_invocation(tool, url, host, attempts)
+            res = _gated_run(tool, tgt, options=opts, allow_internal=allow_internal,
+                                   cookies=cookies, auth_header=authz)
         a = _attempt_from_tool(mod, phase, res, lang)
         if a.steps and reason:
             a.steps[0].note = f"AI chose this — {reason} · " + a.steps[0].note
@@ -1409,10 +1447,13 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
             run_set.add(mod)
             ran.append((mod, len(res.get("findings", []) or [])))
 
-    # 2) CLOSED LOOP — each step the LLM re-reads the evidence gathered so far and
-    #    picks the most valuable next module (from the whole toolbox), or declares
-    #    the engagement complete. Guards: the selection is always covered before a
-    #    "done" is honoured, and a step budget bounds adaptive exploration.
+    # 2) CLOSED LOOP (planner / worker + intent frontier) — each round the planner
+    #    re-reads the evidence and emits a FRONTIER: a set of INDEPENDENT modules
+    #    that can run concurrently now (or declares the engagement complete). The
+    #    worker pool overlaps their tool waits; the new evidence wakes the planner
+    #    for the next round. Frontier size 1 degrades to the old single-pick loop.
+    #    Guards: the selection is always covered before a "done" is honoured, and a
+    #    step budget bounds adaptive exploration.
     budget = max(max_steps, len(selected_mods))
     while budget > 0:
         if cancelled and cancelled():
@@ -1422,45 +1463,59 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
         remaining = [m for m in candidates if m not in run_set]
         if not remaining:
             break
-        decision = _next_action(fast, url, host, remaining, ran, attempts, prior_profile,
-                                plan_txt, decisions)
-        done = bool(decision.get("done"))
-        mod = (decision.get("module") or "").strip()
-        reason = (decision.get("reason") or "").strip()
-        adaptive = False
-        if done:
-            if not uncovered:
-                break                       # LLM complete AND selection covered → stop
-            mod = sorted(uncovered, key=lambda m: PHASE_ORDER.index(MODULES[m][0]))[0]
-            reason = reason or "coverage floor: selected module not yet run"
-        elif mod not in run_set and mod in candidates:
-            adaptive = mod not in selected_mods   # LLM pulled in a tool beyond selection
-        else:                                # invalid/empty pick → next uncovered, else next remaining
+        cap = max(1, min(config.MAX_FRONTIER, budget, len(remaining)))
+        plan_res = _plan_frontier(fast, url, host, remaining, ran, attempts, prior_profile,
+                                  plan_txt, decisions, cap)
+        done = bool(plan_res.get("done"))
+        # Build the frontier: valid, not-yet-run, de-duped intents, capped. An
+        # LLM pick beyond the operator's selection is labelled "adaptive".
+        frontier: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for it in (plan_res.get("intents") or []):
+            m = (it.get("module") or "").strip()
+            r = (it.get("reason") or "").strip()
+            if m in candidates and m not in run_set and m not in seen:
+                if m not in selected_mods:
+                    r = ("adaptive (pulled in from evidence): " + r) if r else \
+                        "adaptive: pulled in based on evidence"
+                frontier.append((m, r))
+                seen.add(m)
+            if len(frontier) >= cap:
+                break
+        if not frontier:                      # planner gave nothing usable this round
+            if done and not uncovered:
+                break                         # complete AND selection covered → stop
             pool = uncovered or remaining
-            mod = sorted(pool, key=lambda m: PHASE_ORDER.index(MODULES[m][0]))[0]
-            reason = reason or "next phase in order"
-        if mod in run_set:
-            break
-        run_set.add(mod)
-        budget -= 1
-        if adaptive:
-            reason = ("adaptive (pulled in from evidence): " + reason) if reason else \
-                     "adaptive: pulled in based on evidence"
-        recs, hits = _run_module(mod, url, host, allow_internal, reason, client, lang, cookies,
-                                 attempts=attempts, authz=authz, fast=fast)
-        for a in recs:
-            _emit(attempts, a, on_attempt)
-        ran.append((mod, hits))
-        decisions.append({"mod": mod, "reason": reason, "hits": hits})
+            m = sorted(pool, key=lambda x: PHASE_ORDER.index(MODULES[x][0]))[0]
+            frontier = [(m, "coverage floor: selected module not yet run" if done
+                         else "next phase in order")]
+        for m, _r in frontier:
+            run_set.add(m)
+        budget -= len(frontier)
+
+        # WORKERS — overlap the frontier's tool waits; build/emit serially.
+        tag = ("并行前沿 · " if lang == "zh" else "frontier · ") if len(frontier) > 1 else ""
+        batch_hits, last_hit_mod = 0, None
+        for m, reason, recs, hits in _run_frontier(client, fast, frontier, url, host,
+                                                   allow_internal, cookies, authz, attempts, lang):
+            for a in recs:
+                if tag and a.steps:
+                    a.steps[0].note = tag + (a.steps[0].note or "")
+                _emit(attempts, a, on_attempt)
+            ran.append((m, hits))
+            decisions.append({"mod": m, "reason": reason, "hits": hits})
+            batch_hits += hits
+            if hits:
+                last_hit_mod = m
 
         # 2a) DYNAMIC RE-PLAN — a new finding changes the picture, so revise the
         #     strategy and APPEND the adjustment as a new phase to the SAME plan
-        #     (updated in place — still one engagement-plan, now evolving). Bounded
-        #     to _MAX_REVISIONS so cost stays controlled.
-        if hits and len(revisions) < _MAX_REVISIONS and not (cancelled and cancelled()):
+        #     (updated in place — still one engagement-plan, now evolving). Once per
+        #     frontier that produced findings, bounded to _MAX_REVISIONS.
+        if batch_hits and len(revisions) < _MAX_REVISIONS and not (cancelled and cancelled()):
             rev = _replan(client, url, host, plan_txt, attempts, lang, prior_profile)
             if rev:
-                revisions.append((mod, rev))
+                revisions.append((last_hit_mod, rev))
                 def _rev_hdr(i, m):
                     return (f"\n\n## ⟳ 计划调整 {i}（{m} 发现后）\n" if lang == "zh"
                             else f"\n\n## ⟳ Plan revision {i} (after a finding via {m})\n")

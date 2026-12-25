@@ -128,8 +128,12 @@ MAX_TOOL_STEPS = int(_env("DAGGER_MAX_TOOL_STEPS", default="12"))
 # part of each is a subprocess / network wait, so overlapping them cuts the
 # recon phase wall-clock sharply without adding host load of concern.
 PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
+# Max modules the adaptive-loop planner may dispatch as ONE parallel frontier
+# (independent intents run concurrently through the worker pool). 1 restores the
+# old strictly-serial single-pick loop. Capped per round by the step budget too.
+MAX_FRONTIER = max(1, min(8, int(_env("DAGGER_MAX_FRONTIER", default="4"))))
 
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 
