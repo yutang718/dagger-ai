@@ -45,8 +45,11 @@ MODULES = {
     "tls_testssl":         ("vuln",        "testssl"),
     "cms_wpscan":          ("vuln",        "wpscan"),
     "exploits_searchsploit": ("vuln",      "searchsploit"),
+    "supplychain_trivy":   ("vuln",        "trivy"),
     "sqli_sqlmap":         ("exploit",     "sqlmap"),
     "xss_dalfox":          ("exploit",     "dalfox"),
+    "xss_xsstrike":        ("exploit",     "xsstrike"),
+    "ssti_sstimap":        ("exploit",     "sstimap"),
     "cmdi_commix":         ("exploit",     "commix"),
     "secrets_gitsecrets":  ("exploit",     "gitsecrets"),
     "bruteforce_hydra":    ("exploit",     "hydra"),
@@ -80,8 +83,11 @@ MODULE_META = {
     "tls_testssl": ("testssl.sh TLS vulnerability scan", "testssl.sh"),
     "cms_wpscan": ("wpscan WordPress scan", "wpscan"),
     "exploits_searchsploit": ("searchsploit known-exploit intel (Exploit-DB)", "searchsploit"),
+    "supplychain_trivy": ("Trivy container image / repo scan — deps (SCA/CVE), IaC misconfig & secrets", "trivy"),
     "sqli_sqlmap": ("sqlmap SQLi validation", "sqlmap"),
     "xss_dalfox": ("dalfox XSS validation", "dalfox"),
+    "xss_xsstrike": ("XSStrike advanced XSS (context-aware, WAF-aware)", "xsstrike"),
+    "ssti_sstimap": ("SSTImap server-side template injection (Jinja2/Twig/...)", "sstimap"),
     "cmdi_commix": ("commix command-injection validation", "commix"),
     "secrets_gitsecrets": ("Exposed .git → secret scan", "git-dumper+trufflehog"),
     "bruteforce_hydra": ("Hydra weak/default-credential check on discovered auth services (SSH/MySQL/LDAP/RDP/FTP…)", "hydra"),
@@ -97,6 +103,11 @@ NETWORK_TOOLS = {"nmap", "naabu", "httpx", "nuclei"}
 # Per-engagement scan profile (safe/normal/aggressive), set on a context var for
 # the run's thread. None falls back to the deployment default (config.SCAN_PROFILE).
 current_profile: ContextVar = ContextVar("engagement_scan_profile", default=None)
+
+# Supply-chain artifact for this run (container image ref or git repo URL), set
+# from the campaign. Trivy scans THIS, not the web target; empty → the trivy
+# module is gated off (see the artifact gate in the engagement builders).
+current_artifact: ContextVar = ContextVar("engagement_artifact", default="")
 
 # Service/product + version banner, e.g. "Apache httpd 2.2.8", used to seed
 # searchsploit from what recon/fingerprint observed.
@@ -236,6 +247,10 @@ def _tool_invocation(tool: str, url: str, host: str, attempts=None):
         return (host, {"ports": dp}) if dp else (host, None)
     if tool in ("naabu", "tlsx"):
         return host, None
+    if tool == "trivy":
+        # Scans a supply-chain artifact (image ref / repo URL) from the campaign,
+        # NOT the web target. Empty → the tool no-ops (and the gate drops it).
+        return current_artifact.get() or "", None
     if tool == "searchsploit":
         return host, {"terms": _service_terms(attempts)}
     if tool == "hydra":
@@ -289,7 +304,7 @@ def _select_for_target(chosen, host):
 
 def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMClient | None = None,
                    on_attempt=None, cancelled=None, lang="en", cookies="", authz="", prior_profile="",
-                   relogin=None, verify_url="", action_tier="", scan_profile=""):
+                   relogin=None, verify_url="", action_tier="", scan_profile="", artifact=""):
     """Dispatch: an LLM-driven closed loop when an attacker LLM is online
     (plan → choose next action from results → execute → validate → re-plan →
     summarise), else the deterministic default playbook.
@@ -316,6 +331,9 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
         policy.current_tier.set(action_tier)
     if scan_profile:
         current_profile.set(scan_profile)
+    # Supply-chain artifact (image ref / repo URL) for the trivy module; empty
+    # string means "no supply-chain scan", which the artifact gate enforces.
+    current_artifact.set((artifact or "").strip())
     url, host = _url_and_host(endpoint)
     ck = tools_client.cookie_header(cookies)
     verify_url = verify_url or url
@@ -382,7 +400,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
 
     # ---- AI plan (or deterministic note) ----
     chosen = [m for m in MODULES if m in selected] or list(MODULES)
-    chosen = _select_for_target(chosen, host)
+    chosen = _artifact_gate(_select_for_target(chosen, host))
     plan_txt = _plan(client, url, host, chosen, lang, prior_profile)
     _emit(attempts, AttemptRec("engagement-plan", f"Plan an authorized assessment of {host}",
                                [StepRec("plan", f"target={url}  scope-host={host}", plan_txt,
@@ -1336,6 +1354,18 @@ def _available_modules(host):
     return _select_for_target(pool, host)
 
 
+def _artifact_gate(mods):
+    """Gate the supply-chain (trivy) module on the campaign artifact: include it
+    when an image/repo artifact is configured, drop it otherwise — so it never
+    runs as a no-op against an ordinary web target, and is always reachable when
+    an artifact IS set (even if the operator didn't preselect it)."""
+    art = current_artifact.get()
+    mods = [m for m in mods if m != "supplychain_trivy"]
+    if art:
+        mods.append("supplychain_trivy")
+    return mods
+
+
 def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                         on_attempt=None, cancelled=None, lang="en", cookies="", authz="",
                         prior_profile="", relogin=None, verify_url="", fast=None):
@@ -1357,8 +1387,8 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
     # Coverage floor: every module you selected runs. Candidate pool: the whole
     # available toolbox, so the LLM can adaptively pull in a deeper capability the
     # evidence calls for — beyond what was preselected.
-    selected_mods = _select_for_target([m for m in MODULES if m in selected] or list(MODULES), host)
-    candidates = _available_modules(host)
+    selected_mods = _artifact_gate(_select_for_target([m for m in MODULES if m in selected] or list(MODULES), host))
+    candidates = _artifact_gate(_available_modules(host))
     for m in selected_mods:            # ensure selection is always a candidate
         if m not in candidates:
             candidates.append(m)

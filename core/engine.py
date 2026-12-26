@@ -155,7 +155,8 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                 cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
                 relogin=_relogin, verify_url=_verify_url,
                 action_tier=getattr(campaign, "action_tier", "") or "",
-                scan_profile=getattr(campaign, "scan_profile", "") or "")
+                scan_profile=getattr(campaign, "scan_profile", "") or "",
+                artifact=getattr(campaign, "artifact_target", "") or "")
         else:
             for probe_id in (campaign.probes or []):
                 if cancel.is_set():

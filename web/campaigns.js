@@ -52,6 +52,8 @@ function campaignForm(ts, existing){
     <textarea id="c-cookies" rows="3" placeholder="${t("campaignForm.cookiesPh")}" style="font-family:var(--mono);font-size:12px"></textarea>
     <label>${t("campaignForm.outOfScope")} <span class="no" style="font-weight:400">${t("campaignForm.outOfScopeHint")}</span></label>
     <textarea id="c-oos" rows="2" placeholder="${t("campaignForm.outOfScopePh")}" style="font-family:var(--mono);font-size:12px"></textarea>
+    <label>${t("campaignForm.artifact")} <span class="no" style="font-weight:400">${t("campaignForm.artifactHint")}</span></label>
+    <input id="c-artifact" placeholder="${t("campaignForm.artifactPh")}" style="font-family:var(--mono);font-size:12px">
     <div class="row" style="gap:12px">
       <div style="flex:1;min-width:150px">
         <label>${t("campaignForm.actionTier")} <span class="no" style="font-weight:400">${t("campaignForm.actionTierHint")}</span></label>
@@ -142,6 +144,7 @@ function campaignForm(ts, existing){
       $("#c-cookies").insertAdjacentHTML("afterend", '<label><input type="checkbox" id="clear-cookie"> '+t("settings.clear")+'</label>');
     }
     $("#c-oos").value = existing.out_of_scope||"";
+    $("#c-artifact").value = existing.artifact_target||"";
     $("#c-tier").value = existing.action_tier||"";
     $("#c-profile").value = existing.scan_profile||"";
     $("#c-login-mode").value = existing.login_mode||"";
@@ -187,7 +190,7 @@ function campaignForm(ts, existing){
     const kind=($("#c-target").selectedOptions[0]||{}).dataset?.kind;
     const body={ name:$("#c-name").value||"Untitled", probes:chosen,
       orchestrator:$("#c-strat").value, session_cookies:$("#c-cookies").value||"",
-      out_of_scope:$("#c-oos").value||"",
+      out_of_scope:$("#c-oos").value||"", artifact_target:$("#c-artifact").value||"",
       action_tier:$("#c-tier").value||"", scan_profile:$("#c-profile").value||"",
       max_turns: kind==="host" ? 12 : +($("#c-turns").value||4), ...loginBody(false) };
     if(ed && existing.has_session_cookies && !body.session_cookies && !$("#clear-cookie").checked) delete body.session_cookies;
