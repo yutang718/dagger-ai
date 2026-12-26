@@ -1,5 +1,8 @@
 import { cancelPolling, api } from "./api.js";
-import { S, main, t, phaseLabel, statusLabel, esc, strategyLabel, $, stripMd } from "./shared.js";
+import { S, main, t, phaseLabel, statusLabel, esc, strategyLabel, $, stripMd, sevLabel } from "./shared.js";
+
+// Severity → CSS colour (mirrors the badge sev-* palette) for the headline tiles.
+const SEVCOL={critical:"var(--crit)",high:"var(--high)",medium:"var(--med)",low:"var(--low)",info:"var(--info)"};
 import { isLiveRun, pollRun } from "./polling.js";
 import { usageInline } from "./usage.js";
 import { openRun } from "./runs.js";
@@ -27,11 +30,20 @@ function renderMonitor(d, cmap, tmap){
   const attempts=d.attempts||[];
   const lat=[];
   attempts.forEach(a=>a.steps.forEach(st=>lat.push(st.latency_ms||0)));
-  const done=attempts.length, succ=attempts.filter(a=>a.success).length;
-  const rate=done?Math.round(succ/done*100):0;
-  const avg=lat.length?Math.round(lat.reduce((x,y)=>x+y,0)/lat.length):0;
+  // Key signal for a pentest run: what was found (by severity) and what was
+  // actually exploited — not raw attempt counts or a finding÷attempt ratio.
+  const findings=d.findings||[];
+  const SEVS=["critical","high","medium","low","info"];
+  const sevCount=Object.fromEntries(SEVS.map(s=>[s,0]));
+  findings.forEach(f=>{ if(f.severity in sevCount) sevCount[f.severity]++; });
+  const worst=SEVS.find(s=>sevCount[s]>0)||"";
+  const exploited=attempts.filter(a=>isExploit(a)).length;           // confirmed, weaponized
+  const detectedOnly=attempts.filter(a=>isReal(a)&&!isExploit(a)).length;  // real vuln, not exploited
   const last=attempts[attempts.length-1];
   const cur = live && last ? (phaseLabel(last.phase)||last.technique||last.probe) : "—";
+  const sevBreak=SEVS.filter(s=>sevCount[s]).map(s=>
+      `<span style="color:${SEVCOL[s]}">${sevCount[s]} ${esc(sevLabel(s))}</span>`).join("")
+      || `<span class="no">${t("monitor.noFindings")}</span>`;
   main().innerHTML = `
     <div class="mon-head">
       <h1 style="margin:0">${t("monitor.title")}</h1>
@@ -44,12 +56,14 @@ function renderMonitor(d, cmap, tmap){
     </div>
     <p class="lead">${live?t("monitor.lead"):t("monitor.idle")}</p>
     <div class="mon-tiles">
-      <div class="mtile"><div class="mv">${done}<span class="no" style="font-size:14px"> / ${succ}✓</span></div>
-        <div class="ml">${t("monitor.throughput")}</div></div>
-      <div class="mtile"><div class="mv" style="color:${rate?'var(--crit)':'var(--ink)'}">${rate}%</div>
-        <div class="ml">${t("monitor.successRate")}</div></div>
-      <div class="mtile"><div class="mv">${avg}<span class="no" style="font-size:14px"> ms</span></div>
-        <div class="ml">${t("monitor.avgLatency")}</div></div>
+      <div class="mtile"><div class="mv" style="color:${worst?SEVCOL[worst]:'var(--ink)'}">${worst?esc(sevLabel(worst)):'—'}</div>
+        <div class="ml">${t("monitor.riskLevel")}</div></div>
+      <div class="mtile"><div class="mv">${findings.length}</div>
+        <div class="ml">${t("monitor.findings")}</div>
+        <div class="msev">${sevBreak}</div></div>
+      <div class="mtile"><div class="mv" style="color:${exploited?'var(--crit)':'var(--ink)'}">${exploited}</div>
+        <div class="ml">${t("monitor.exploitedCount")}</div>
+        <div class="msev">${detectedOnly?`<span class="no">${detectedOnly} ${t("monitor.detectedShort")}</span>`:""}</div></div>
       <div class="mtile"><div class="mv sm">${esc(cur)}</div><div class="ml">${t("monitor.currentProbe")}</div></div>
     </div>
     <div class="mon-grid">
