@@ -72,6 +72,7 @@ _ADDITIVE = {
         ("out_of_scope", "TEXT DEFAULT ''"),
         ("action_tier", "VARCHAR(12) DEFAULT ''"),
         ("scan_profile", "VARCHAR(12) DEFAULT ''"),
+        ("artifact_target", "VARCHAR(600) DEFAULT ''"),
     ],
     "runs": [("target_snapshot", "JSON")],
     "findings": [

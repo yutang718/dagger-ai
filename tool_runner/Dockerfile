@@ -88,6 +88,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --no-cache-dir --break-system-packages git-dumper \
     || echo "WARN: git-dumper not installed"
 
+# Web-deepening tools: XSStrike (context/WAF-aware XSS) and SSTImap (server-side
+# template injection). Prefer Kali's apt packages; fall back to an upstream git
+# clone + a /usr/local/bin launcher so a package rename never breaks the build.
+RUN apt-get update \
+    && (apt-get install -y --no-install-recommends xsstrike \
+        || (git clone --depth 1 https://github.com/s0md3v/XSStrike /opt/xsstrike \
+            && pip3 install --no-cache-dir --break-system-packages -r /opt/xsstrike/requirements.txt \
+            && printf '#!/bin/sh\nexec python3 /opt/xsstrike/xsstrike.py "$@"\n' > /usr/local/bin/xsstrike \
+            && chmod +x /usr/local/bin/xsstrike) \
+        || echo "WARN: xsstrike not installed") \
+    && (apt-get install -y --no-install-recommends sstimap \
+        || (git clone --depth 1 https://github.com/vladko312/SSTImap /opt/sstimap \
+            && pip3 install --no-cache-dir --break-system-packages -r /opt/sstimap/requirements.txt \
+            && printf '#!/bin/sh\nexec python3 /opt/sstimap/sstimap.py "$@"\n' > /usr/local/bin/sstimap \
+            && chmod +x /usr/local/bin/sstimap) \
+        || echo "WARN: sstimap not installed") \
+    && rm -rf /var/lib/apt/lists/*
+
+# Trivy: container image / repo / IaC / SBOM(SCA) scanning (supply-chain module).
+# Installed from Aqua's official release script; the vulnerability DB is fetched
+# and cached on first scan at runtime.
+RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+        | sh -s -- -b /usr/local/bin \
+    || echo "WARN: trivy not installed"
+
 # Compiled Go tools (onto PATH) + nuclei templates, from the builder stage —
 # without any of the Go build/module cache that produced them.
 COPY --from=gobuild /stage/bin/ /usr/local/bin/

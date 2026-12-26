@@ -1159,6 +1159,158 @@ def hydra(target, options=None, timeout=240):
     return _result("hydra", label, rc, "\n".join(all_out), ms, findings, obs)
 
 
+# ANSI colour codes some tools emit on stdout (sstimap/xsstrike use colorama);
+# strip them before matching so findings aren't missed behind escape sequences.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _strip_ansi(s: str) -> str:
+    return _ANSI.sub("", s or "")
+
+
+# ------------------------------------------ sstimap (SSTI detection, benign)
+def sstimap(target, options=None, timeout=240):
+    """Server-Side Template Injection via SSTImap. Runs detection only: stdin is
+    /dev/null and we never pass --os-shell/--os-cmd, so after identifying the
+    engine and injection point it exits rather than dropping to a shell — this is
+    a confirmation (engine + injection point), not weaponization. Complements
+    dalfox/commix by covering the template-engine RCE class (Jinja2/Twig/...)."""
+    bin_ = BINARIES.get("sstimap", "sstimap")
+    if not _which(bin_):
+        return _result("sstimap", bin_, available=False)
+    opts = options or {}
+    cmd = [bin_, "-u", target]
+    c = opts.get("cookies", "")
+    if c:
+        cmd += ["--cookie", c]
+    rc, out, ms, err = _run(cmd, timeout)
+    clean = _strip_ansi(out or "")
+    findings = []
+    eng = ""
+    em = re.search(r"Engine:\s*([A-Za-z0-9_.+-]+)", clean)
+    if em:
+        eng = em.group(1)
+    if re.search(r"identified the following injection point", clean, re.I) or eng:
+        findings.append({
+            "title": "Server-side template injection (SSTImap)" + (f" — {eng}" if eng else ""),
+            "severity": "critical", "owasp": "A03", "mitre": "T1221",
+            "evidence": (_extract(clean, "injection point", 400)
+                         or (f"Engine: {eng}" if eng else "SSTImap confirmed SSTI")),
+            "description": ("SSTImap confirmed a server-side template injection point"
+                            + (f" in the {eng} engine" if eng else "")
+                            + ". SSTI typically escalates to remote code execution."),
+            "remediation": ("Never render user input as a template. Use a logic-less/sandboxed "
+                            "engine, pass user data only as context variables, and validate input.")})
+    return _result("sstimap", cmd, rc, clean, ms, findings, error=err)
+
+
+# ------------------------------------------ xsstrike (advanced XSS discovery)
+def xsstrike(target, options=None, timeout=240):
+    """Advanced XSS discovery via XSStrike: context analysis, WAF-aware payloads
+    and crawling, covering reflected/DOM cases dalfox may miss. Non-destructive —
+    it only reports working vectors, it does not deploy persistent payloads."""
+    bin_ = BINARIES.get("xsstrike", "xsstrike")
+    if not _which(bin_):
+        return _result("xsstrike", bin_, available=False)
+    # --skip-poc: don't pop a browser PoC; -t low concurrency keeps it polite.
+    cmd = [bin_, "-u", target, "--skip-poc", "-t", "5"]
+    rc, out, ms, err = _run(cmd, timeout)
+    clean = _strip_ansi(out or "")
+    findings, seen = [], set()
+    for raw in clean.splitlines():
+        line = raw.strip()
+        if ("Payload:" in line) or re.search(r"vulnerable webpage", line, re.I):
+            key = line[:160]
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append({"title": "Cross-site scripting (XSStrike)", "severity": "high",
+                             "owasp": "A03", "mitre": "T1059.007", "evidence": line[:300],
+                             "description": "XSStrike produced a working XSS vector against a "
+                                            "reflected/DOM parameter after context analysis.",
+                             "remediation": "Context-aware output encoding; a strict CSP; validate input."})
+    return _result("xsstrike", cmd, rc, clean, ms, findings[:20], error=err)
+
+
+# ------------------------------- trivy (container image / repo / IaC / SBOM-SCA)
+_TRIVY_SEV = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium",
+              "LOW": "low", "UNKNOWN": "info"}
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _looks_repo(art: str) -> bool:
+    a = (art or "").strip().lower()
+    return ("://" in a) or a.endswith(".git") or a.startswith("git@")
+
+
+def trivy(target, options=None, timeout=600):
+    """Supply-chain / container scanning via Trivy on an ARTIFACT (not the web
+    target): a container image reference (`nginx:1.25`) or a git repo URL. Runs
+    `trivy image` or `trivy repository` with the vuln (OS + language deps / SCA),
+    misconfig (IaC) and secret scanners, and normalises CVEs, IaC findings and
+    leaked secrets into the standard finding shape. The artifact is supplied by
+    the campaign (operator sets it); an empty target is a no-op."""
+    if not _which("trivy"):
+        return _result("trivy", "trivy", available=False)
+    art = (target or "").strip()
+    if not art:
+        return _result("trivy", "trivy", 0, "(no image/repo artifact configured)", 0,
+                       [], ["no artifact target configured — skipped"])
+    sev = (options or {}).get("severity", "LOW,MEDIUM,HIGH,CRITICAL")
+    if _looks_repo(art):
+        mode, scanners = "repository", "vuln,misconfig,secret"
+    else:
+        mode, scanners = "image", "vuln,secret"
+    cmd = ["trivy", mode, "--quiet", "--no-progress", "--format", "json",
+           "--scanners", scanners, "--severity", sev, art]
+    rc, out, ms, err = _run(cmd, timeout)
+    findings, obs = [], []
+    try:
+        data = json.loads(out[out.index("{"):out.rindex("}") + 1]) if "{" in out else {}
+    except (ValueError, json.JSONDecodeError):
+        data = {}
+    for res in (data.get("Results") or []):
+        where = res.get("Target", "") or res.get("Class", "")
+        for v in (res.get("Vulnerabilities") or []):
+            vid = v.get("VulnerabilityID", "CVE")
+            pkg = v.get("PkgName", ""); ver = v.get("InstalledVersion", "")
+            fix = v.get("FixedVersion", "")
+            cvss = None
+            for src in (v.get("CVSS") or {}).values():
+                cvss = src.get("V3Score") or src.get("V2Score") or cvss
+            findings.append({
+                "title": f"Vulnerable dependency: {pkg} {ver} ({vid})",
+                "severity": _TRIVY_SEV.get(v.get("Severity", "UNKNOWN"), "info"),
+                "owasp": "A06", "mitre": "T1195.001",
+                "evidence": f"{pkg} {ver} → {fix or 'no fixed version'}  [{vid}] ({where})",
+                "description": (v.get("Title") or v.get("Description", "") or
+                                f"{vid} affects {pkg} {ver}.")[:300],
+                "remediation": (f"Upgrade {pkg} to {fix}." if fix else
+                                "Upgrade the component to a patched release or apply the vendor fix."),
+                "cvss": cvss, "cwe": ",".join(v.get("CweIDs", []) or [])})
+        for mc in (res.get("Misconfigurations") or []):
+            if (mc.get("Status") or "FAIL").upper() != "FAIL":
+                continue
+            findings.append({
+                "title": f"IaC misconfiguration: {mc.get('Title', mc.get('ID', 'misconfig'))}",
+                "severity": _TRIVY_SEV.get(mc.get("Severity", "UNKNOWN"), "info"),
+                "owasp": "A05", "mitre": "T1610",
+                "evidence": f"{mc.get('ID', '')}: {(mc.get('Message') or '')[:200]} ({where})",
+                "description": (mc.get("Description", "") or "Infrastructure-as-code misconfiguration.")[:300],
+                "remediation": (mc.get("Resolution", "") or "Apply the recommended secure configuration.")[:300]})
+        for sec in (res.get("Secrets") or []):
+            findings.append({
+                "title": f"Hardcoded secret: {sec.get('RuleID', sec.get('Category', 'secret'))}",
+                "severity": _TRIVY_SEV.get(sec.get("Severity", "HIGH"), "high"),
+                "owasp": "A02", "mitre": "T1552.001",
+                "evidence": f"{sec.get('Title', '')} @ {where}:{sec.get('StartLine', '?')}",
+                "description": "Trivy found a hardcoded secret/credential in the artifact.",
+                "remediation": "Remove the secret from the artifact, rotate it, and inject via a secrets manager."})
+    findings.sort(key=lambda f: _SEV_RANK.get(f.get("severity", "info"), 4))
+    obs.append(f"trivy {mode} on {art}: {len(findings)} finding(s)")
+    return _result("trivy", cmd, rc, out, ms, findings[:80], obs, error=err)
+
+
 # tools whose binary name differs from the registry key
 BINARIES = {"testssl": "testssl", "gitsecrets": "git-dumper", "theharvester": "theHarvester",
             "zap": "zaproxy"}
@@ -1174,6 +1326,7 @@ REGISTRY = {
     "gau": gau, "arjun": arjun, "testssl": testssl, "wpscan": wpscan, "gitsecrets": gitsecrets,
     "jsendpoints": jsendpoints,
     "naabu": naabu, "tlsx": tlsx, "searchsploit": searchsploit, "hydra": hydra,
+    "sstimap": sstimap, "xsstrike": xsstrike, "trivy": trivy,
 }
 
 
