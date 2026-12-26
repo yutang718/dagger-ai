@@ -133,7 +133,7 @@ PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
 # old strictly-serial single-pick loop. Capped per round by the step budget too.
 MAX_FRONTIER = max(1, min(8, int(_env("DAGGER_MAX_FRONTIER", default="4"))))
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 
