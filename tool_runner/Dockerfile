@@ -88,30 +88,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --no-cache-dir --break-system-packages git-dumper \
     || echo "WARN: git-dumper not installed"
 
-# Web-deepening tools: XSStrike (context/WAF-aware XSS) and SSTImap (server-side
-# template injection). Prefer Kali's apt packages; fall back to an upstream git
-# clone + a /usr/local/bin launcher so a package rename never breaks the build.
+# Web-deepening tools from Kali's apt repos: XSStrike (context/WAF-aware XSS)
+# and SSTImap (server-side template injection). Installed independently and
+# tolerant of absence, so a package rename only degrades the one wrapper to
+# "not available" rather than breaking the build.
 RUN apt-get update \
-    && (apt-get install -y --no-install-recommends xsstrike \
-        || (git clone --depth 1 https://github.com/s0md3v/XSStrike /opt/xsstrike \
-            && pip3 install --no-cache-dir --break-system-packages -r /opt/xsstrike/requirements.txt \
-            && printf '#!/bin/sh\nexec python3 /opt/xsstrike/xsstrike.py "$@"\n' > /usr/local/bin/xsstrike \
-            && chmod +x /usr/local/bin/xsstrike) \
-        || echo "WARN: xsstrike not installed") \
-    && (apt-get install -y --no-install-recommends sstimap \
-        || (git clone --depth 1 https://github.com/vladko312/SSTImap /opt/sstimap \
-            && pip3 install --no-cache-dir --break-system-packages -r /opt/sstimap/requirements.txt \
-            && printf '#!/bin/sh\nexec python3 /opt/sstimap/sstimap.py "$@"\n' > /usr/local/bin/sstimap \
-            && chmod +x /usr/local/bin/sstimap) \
-        || echo "WARN: sstimap not installed") \
+    && (apt-get install -y --no-install-recommends xsstrike || echo "WARN: xsstrike not installed") \
+    && (apt-get install -y --no-install-recommends sstimap || echo "WARN: sstimap not installed") \
     && rm -rf /var/lib/apt/lists/*
 
 # Trivy: container image / repo / IaC / SBOM(SCA) scanning (supply-chain module).
-# Installed from Aqua's official release script; the vulnerability DB is fetched
-# and cached on first scan at runtime.
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-        | sh -s -- -b /usr/local/bin \
-    || echo "WARN: trivy not installed"
+# Installed from Aqua's GPG-signed APT repository over enforced HTTPS (no
+# curl|sh of a remote script): the signing key is pinned and packages are
+# signature-verified by apt. The vulnerability DB is fetched/cached on first scan.
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && curl -sfL --proto '=https' --tlsv1.2 \
+        https://aquasecurity.github.io/trivy-repo/deb/public.key -o /etc/apt/keyrings/trivy.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/trivy.asc] https://aquasecurity.github.io/trivy-repo/deb generic main" \
+        > /etc/apt/sources.list.d/trivy.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends trivy \
+    && rm -rf /var/lib/apt/lists/*
 
 # Compiled Go tools (onto PATH) + nuclei templates, from the builder stage —
 # without any of the Go build/module cache that produced them.
