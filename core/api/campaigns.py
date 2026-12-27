@@ -34,6 +34,7 @@ class CampaignIn(LoginFields):
     out_of_scope: str = ""
     action_tier: str = ""
     scan_profile: str = ""
+    artifact_target: str = ""
 
 
 class CampaignPatch(BaseModel):
@@ -45,6 +46,7 @@ class CampaignPatch(BaseModel):
     out_of_scope: str | None = None
     action_tier: str | None = None
     scan_profile: str | None = None
+    artifact_target: str | None = None
 
 
 _TIERS = ("", "passive", "active", "exploit")
@@ -78,6 +80,7 @@ def _campaign_json(c: Campaign):
             "out_of_scope": getattr(c, "out_of_scope", "") or "",
             "action_tier": getattr(c, "action_tier", "") or "",
             "scan_profile": getattr(c, "scan_profile", "") or "",
+            "artifact_target": getattr(c, "artifact_target", "") or "",
             "login_mode": getattr(c, "login_mode", "") or "",
             "login_url": getattr(c, "login_url", "") or "",
             "login_user": getattr(c, "login_user", "") or "",
@@ -104,6 +107,7 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  out_of_scope=(body.out_of_scope or "")[:4000],
                  action_tier=_one_of(body.action_tier, _TIERS),
                  scan_profile=_one_of(body.scan_profile, _PROFILES),
+                 artifact_target=(body.artifact_target or "").strip()[:600],
                  login_mode=(body.login_mode or "").strip()[:10],
                  login_url=(body.login_url or "")[:600],
                  login_user=(body.login_user or "")[:300],
@@ -137,6 +141,8 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.action_tier = _one_of(body.action_tier, _TIERS)
     if body.scan_profile is not None:
         c.scan_profile = _one_of(body.scan_profile, _PROFILES)
+    if body.artifact_target is not None:
+        c.artifact_target = (body.artifact_target or "").strip()[:600]
     if body.login_mode is not None:
         c.login_mode = (body.login_mode or "").strip()[:10]
     if body.login_url is not None:

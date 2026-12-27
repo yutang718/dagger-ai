@@ -65,6 +65,10 @@ class Campaign(Base):
     # scan_profile: "" | safe | normal | aggressive (how fast/loud active scans are).
     action_tier = Column(String(12), default="")
     scan_profile = Column(String(12), default="")
+    # Supply-chain scan artifact: a container image reference (e.g. "nginx:1.25")
+    # or a git repo URL. When set, the trivy module scans THIS (deps/SCA + IaC
+    # misconfig + secrets), independently of the web target.
+    artifact_target = Column(String(600), default="")
     # Auto-login: instead of pasting cookies, give credentials and the platform
     # logs in before each run, captures the session (Set-Cookie and/or a bearer
     # token), and injects it into probes + tools so scans reach pages behind the
