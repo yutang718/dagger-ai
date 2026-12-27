@@ -74,6 +74,9 @@ _ADDITIVE = {
         ("action_tier", "VARCHAR(12) DEFAULT ''"),
         ("scan_profile", "VARCHAR(12) DEFAULT ''"),
         ("artifact_target", "VARCHAR(600) DEFAULT ''"),
+        ("session_cookies_b", "TEXT DEFAULT ''"),
+        ("login_user_b", "VARCHAR(300) DEFAULT ''"),
+        ("login_password_b", "VARCHAR(300) DEFAULT ''"),
     ],
     "runs": [("target_snapshot", "JSON")],
     "findings": [

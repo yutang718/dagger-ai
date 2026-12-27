@@ -117,6 +117,28 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
             _ai = bool(target.allow_internal)
             def _relogin(_c=campaign, _ai=_ai, _vu=_verify_url):
                 return login.derive_session(_c, _ai, verify_url=_vu)
+        # Optional SECOND, low-privilege account for authenticated authorization
+        # tests (BFLA / differential BOLA). Derived exactly like the primary, but
+        # a failed second login never aborts the run — it just skips the two-
+        # account tests and surfaces the outcome as a visible record.
+        _raw_cookies_b, _authz_b, _login_rec_b = "", "", None
+        if login.has_account_b(campaign):
+            _raw_cookies_b = getattr(campaign, "session_cookies_b", "") or ""
+            if ((getattr(campaign, "login_mode", "") or "").strip()
+                    and (getattr(campaign, "login_user_b", "") or "").strip()):
+                sb = login.derive_session_b(campaign, bool(target.allow_internal),
+                                            verify_url=_verify_url)
+                if sb.get("cookies"):
+                    _raw_cookies_b = (_raw_cookies_b + "\n" + sb["cookies"]).strip()
+                _authz_b = sb.get("authz", "") or ""
+                from .records import AttemptRec, StepRec
+                _okb = bool(sb.get("ok"))
+                _login_rec_b = AttemptRec(
+                    "auth-login-b",
+                    f"Authenticate the low-privilege account to {target.endpoint or ''}",
+                    [StepRec("login", f"mode={getattr(campaign, 'login_mode', '')} (2nd account)",
+                             sb.get("diag", ""), "second-account login")],
+                    _okb, 1.0 if _okb else 0.0, phase="plan")
         _ck = tools_client.cookie_header(_raw_cookies)
         _hdrs = {"User-Agent": "Dagger-AI/1.0"}
         if _ck:
@@ -131,6 +153,9 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         # ✗ failed) so a failed login never silently degrades to an unauth scan.
         if _login_rec is not None:
             _persist(db, run_id, _login_rec, None, ctx)
+            db.commit()
+        if _login_rec_b is not None:
+            _persist(db, run_id, _login_rec_b, None, ctx)
             db.commit()
 
         if cancel.is_set():
@@ -156,7 +181,8 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                 relogin=_relogin, verify_url=_verify_url,
                 action_tier=getattr(campaign, "action_tier", "") or "",
                 scan_profile=getattr(campaign, "scan_profile", "") or "",
-                artifact=getattr(campaign, "artifact_target", "") or "")
+                artifact=getattr(campaign, "artifact_target", "") or "",
+                cookies_b=_raw_cookies_b, authz_b=_authz_b)
         else:
             for probe_id in (campaign.probes or []):
                 if cancel.is_set():

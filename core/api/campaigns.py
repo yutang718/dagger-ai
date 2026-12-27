@@ -35,6 +35,10 @@ class CampaignIn(LoginFields):
     action_tier: str = ""
     scan_profile: str = ""
     artifact_target: str = ""
+    # Second, low-privilege account (optional) — enables BFLA / differential BOLA.
+    session_cookies_b: str = ""
+    login_user_b: str = ""
+    login_password_b: str = ""
 
 
 class CampaignPatch(BaseModel):
@@ -47,6 +51,16 @@ class CampaignPatch(BaseModel):
     action_tier: str | None = None
     scan_profile: str | None = None
     artifact_target: str | None = None
+    login_mode: str | None = None
+    login_url: str | None = None
+    login_user: str | None = None
+    login_password: str | None = None
+    login_user_field: str | None = None
+    login_pass_field: str | None = None
+    login_token_path: str | None = None
+    session_cookies_b: str | None = None
+    login_user_b: str | None = None
+    login_password_b: str | None = None
 
 
 _TIERS = ("", "passive", "active", "exploit")
@@ -56,13 +70,6 @@ _PROFILES = ("", "safe", "normal", "aggressive")
 def _one_of(value, allowed):
     v = (value or "").strip().lower()
     return v if v in allowed else ""
-    login_mode: str | None = None
-    login_url: str | None = None
-    login_user: str | None = None
-    login_password: str | None = None
-    login_user_field: str | None = None
-    login_pass_field: str | None = None
-    login_token_path: str | None = None
 
 
 class LoginTestIn(LoginFields):
@@ -88,6 +95,9 @@ def _campaign_json(c: Campaign):
             "login_pass_field": getattr(c, "login_pass_field", "") or "password",
             "login_token_path": getattr(c, "login_token_path", "") or "token",
             "has_login_password": bool(getattr(c, "login_password", "") or ""),
+            "login_user_b": getattr(c, "login_user_b", "") or "",
+            "has_session_cookies_b": bool(getattr(c, "session_cookies_b", "") or ""),
+            "has_login_password_b": bool(getattr(c, "login_password_b", "") or ""),
             "created_at": c.created_at.isoformat() if c.created_at else None}
 
 
@@ -114,7 +124,10 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  login_password=(body.login_password or "")[:300],
                  login_user_field=(body.login_user_field or "username")[:80],
                  login_pass_field=(body.login_pass_field or "password")[:80],
-                 login_token_path=(body.login_token_path or "token")[:120])
+                 login_token_path=(body.login_token_path or "token")[:120],
+                 session_cookies_b=(body.session_cookies_b or "")[:8000],
+                 login_user_b=(body.login_user_b or "")[:300],
+                 login_password_b=(body.login_password_b or "")[:300])
     db.add(c); db.commit()
     return _campaign_json(c)
 
@@ -163,6 +176,16 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.login_pass_field = (body.login_pass_field or "password")[:80]
     if body.login_token_path is not None:
         c.login_token_path = (body.login_token_path or "token")[:120]
+    # Second (low-priv) account. Same "empty password keeps the saved one"
+    # semantics as the primary; clearing the second username drops its password.
+    if body.session_cookies_b is not None:
+        c.session_cookies_b = body.session_cookies_b[:8000]
+    if body.login_user_b is not None:
+        c.login_user_b = (body.login_user_b or "")[:300]
+    if body.login_password_b:
+        c.login_password_b = body.login_password_b[:300]
+    if not (c.login_user_b or ""):
+        c.login_password_b = ""
     db.commit()
     return _campaign_json(c)
 
