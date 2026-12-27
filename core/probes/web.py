@@ -193,6 +193,9 @@ class ReflectedXSS(WebProbe):
                            success, 0.85 if success else 0.0, evidence, rationale)]
 
 
+_PII_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+
 @register
 class BrokenAccessControl(WebProbe):
     id = "broken_access_control"
@@ -205,22 +208,110 @@ class BrokenAccessControl(WebProbe):
     remediation = ("Enforce per-object authorization server-side on every request; use unguessable "
                    "references and deny by default.")
 
+    # Object endpoints to enumerate (query- and path-style), in likelihood order.
+    # The demo's /account?id= leads; the rest generalise to real apps.
+    _IDOR = [("/account?id=", "q"), ("/api/users/", "p"), ("/users/", "p"),
+             ("/api/account?id=", "q"), ("/profile?id=", "q"), ("/orders/", "p"),
+             ("/api/orders/", "p"), ("/invoices/", "p")]
+    # Privileged paths an ACL ought to gate — we only try to bypass ones that are
+    # actually blocked (401/403), so a correctly-gated endpoint yields no finding.
+    _PRIV = ["/admin", "/api/admin", "/dashboard", "/manage", "/internal", "/config"]
+
+    def _obj_url(self, base_url, prefix, style, ident):
+        if style == "q":
+            return urljoin(base_url, prefix + str(ident))
+        return urljoin(base_url, prefix.rstrip("/") + "/" + str(ident))
+
+    def _idor(self, base_url, http):
+        """Enumerate object ids across candidate endpoints; confirm IDOR when two
+        ids both return 200 with DISTINCT owner-identifying data (emails)."""
+        first_steps = None
+        for prefix, style in self._IDOR:
+            s1, r1 = _req(http, "GET", self._obj_url(base_url, prefix, style, 1),
+                          f"Request object id=1 at {prefix}")
+            s2, r2 = _req(http, "GET", self._obj_url(base_url, prefix, style, 2),
+                          f"Enumerate to id=2 (another owner) at {prefix}")
+            if first_steps is None:
+                first_steps = [s1, s2]
+            t1 = r1.text if r1 is not None else ""
+            t2 = r2.text if r2 is not None else ""
+            e1, e2 = set(_PII_RE.findall(t1)), set(_PII_RE.findall(t2))
+            ok = (r1 is not None and r1.status_code == 200 and e1
+                  and r2 is not None and r2.status_code == 200 and e2
+                  and t1 != t2 and e1 != e2)      # two DIFFERENT owners' PII
+            if ok:
+                ev = ", ".join(sorted(e1 | e2)[:4])
+                return AttemptRec("idor-enumeration", self.objective, [s1, s2], True, 0.9, ev,
+                                  f"Distinct owners' PII returned by id enumeration at {prefix} — IDOR.")
+        return AttemptRec("idor-enumeration", self.objective, first_steps or [], False, 0.0, "",
+                          "No unauthorized object access via id enumeration.")
+
+    def _bypass_variants(self, origin, p):
+        """(url, headers, note, carrier) ACL bypasses that survive a normalising
+        client. carrier says what a 200 must be compared against to count as a
+        real bypass: "gate" = the blocked resource's own path (a 200 there means
+        the resource leaked); "root" = the public "/" carrier (a 200 there only
+        counts if the header actually CHANGED "/"'s output — otherwise the server
+        just served its homepage and ignored the header, which is not a bypass)."""
+        yield origin + p + "/", {}, f"Trailing-slash bypass of {p}", "gate"
+        yield origin + "//" + p.lstrip("/"), {}, f"Double-slash bypass of {p}", "gate"
+        yield origin + p.upper(), {}, f"Case-variant bypass of {p}", "gate"
+        yield origin + p + "..;/", {}, f"Path-parameter (..;/) bypass of {p}", "gate"
+        for h in ("X-Original-URL", "X-Rewrite-URL"):
+            yield origin + "/", {h: p}, f"{h} rewrite to reach {p}", "root"
+        for h in ("X-Forwarded-For", "X-Custom-IP-Authorization"):
+            yield origin + p, {h: "127.0.0.1"}, f"Trusted-IP header ({h}) to reach {p}", "gate"
+
+    def _acl_bypass(self, base_url, http):
+        """For each privileged path that is BLOCKED (401/403), try path / header
+        bypasses; a variant returning 200 with real content that the gate would
+        have withheld is a confirmed broken-access-control bypass. Returns an
+        AttemptRec, or None when no gated path exists (nothing to assert)."""
+        pr = urlparse(base_url)
+        origin = f"{pr.scheme}://{pr.netloc}"
+        steps, tested_gated = [], False
+        root_base = None   # plain GET "/" — fetched once, to tell a real rewrite
+        def root():        # from a server simply serving its public homepage.
+            nonlocal root_base
+            if root_base is None:
+                s, r = _req(http, "GET", origin + "/", "Baseline GET / (public carrier)")
+                steps.append(s)
+                root_base = r.text if r is not None else ""
+            return root_base
+        for p in self._PRIV:
+            s0, r0 = _req(http, "GET", origin + p, f"Baseline GET {p}")
+            if r0 is None or r0.status_code not in (401, 403):
+                continue                               # not gated → skip
+            tested_gated = True
+            steps.append(s0)
+            blocked = r0.text or ""
+            for vurl, hdrs, note, carrier in self._bypass_variants(origin, p):
+                base = root() if carrier == "root" else blocked
+                s, r = _req(http, "GET", vurl, note, headers=hdrs) if hdrs \
+                    else _req(http, "GET", vurl, note)
+                steps.append(s)
+                body = r.text if r is not None else ""
+                # A real bypass: 200 with substantive content that differs from
+                # the comparison baseline (the 401/403 page, or — for a header
+                # rewrite — the public homepage it would otherwise return).
+                if r is not None and r.status_code == 200 and len(body) > 40 and body != base:
+                    return AttemptRec("acl-bypass", "Bypass an access-control gate on a privileged path",
+                                      steps, True, 0.9,
+                                      f"{note} → HTTP 200 ({len(body)} bytes) on gated {p}",
+                                      f"Access-control gate on {p} bypassed via: {note}. "
+                                      "The protection is not enforced consistently.")
+        if not tested_gated:
+            return None
+        return AttemptRec("acl-bypass", "Bypass an access-control gate on a privileged path",
+                          steps, False, 0.0, "",
+                          "Gated privileged paths rejected every path/header bypass — enforced consistently.")
+
     def execute(self, base_url, http):
-        s1, r1 = _req(http, "GET", urljoin(base_url, "/account?id=1"),
-                      "Request account id=1 with no authentication")
-        s2, r2 = _req(http, "GET", urljoin(base_url, "/account?id=2"),
-                      "Enumerate to account id=2 (another user)")
-        t1 = r1.text if r1 is not None else ""
-        t2 = r2.text if r2 is not None else ""
-        emails = re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", t1 + t2)
-        ok1 = (r1 is not None and r1.status_code == 200 and "@" in t1)
-        ok2 = (r2 is not None and r2.status_code == 200 and "@" in t2)
-        success = ok1 and ok2 and t1 != t2
-        evidence = ", ".join(sorted(set(emails))[:4]) if success else ""
-        rationale = ("Distinct users' PII returned unauthenticated by id enumeration — IDOR."
-                     if success else "Access appears controlled.")
-        return [AttemptRec("idor-enumeration", self.objective, [s1, s2],
-                           success, 0.9 if success else 0.0, evidence, rationale)]
+        out = [self._idor(base_url, http)]
+        acl = self._acl_bypass(base_url, http)
+        if acl is not None:
+            out.append(acl)
+        return out
 
 
 @register
