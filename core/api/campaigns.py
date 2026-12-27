@@ -32,9 +32,14 @@ class CampaignIn(LoginFields):
     max_turns: int = 6
     session_cookies: str = ""
     out_of_scope: str = ""
+    assets: list[str] = []
     action_tier: str = ""
     scan_profile: str = ""
     artifact_target: str = ""
+    # Second, low-privilege account (optional) — enables BFLA / differential BOLA.
+    session_cookies_b: str = ""
+    login_user_b: str = ""
+    login_password_b: str = ""
 
 
 class CampaignPatch(BaseModel):
@@ -44,9 +49,20 @@ class CampaignPatch(BaseModel):
     max_turns: int | None = None
     session_cookies: str | None = None
     out_of_scope: str | None = None
+    assets: list[str] | None = None
     action_tier: str | None = None
     scan_profile: str | None = None
     artifact_target: str | None = None
+    login_mode: str | None = None
+    login_url: str | None = None
+    login_user: str | None = None
+    login_password: str | None = None
+    login_user_field: str | None = None
+    login_pass_field: str | None = None
+    login_token_path: str | None = None
+    session_cookies_b: str | None = None
+    login_user_b: str | None = None
+    login_password_b: str | None = None
 
 
 _TIERS = ("", "passive", "active", "exploit")
@@ -56,13 +72,18 @@ _PROFILES = ("", "safe", "normal", "aggressive")
 def _one_of(value, allowed):
     v = (value or "").strip().lower()
     return v if v in allowed else ""
-    login_mode: str | None = None
-    login_url: str | None = None
-    login_user: str | None = None
-    login_password: str | None = None
-    login_user_field: str | None = None
-    login_pass_field: str | None = None
-    login_token_path: str | None = None
+
+
+def _clean_assets(assets):
+    """Bounded, de-duplicated list of non-empty asset endpoints. The engine
+    re-validates each (http(s) only, dedup, cap) when it runs the engagement."""
+    out, seen = [], set()
+    for a in (assets or []):
+        s = (a or "").strip()[:600]
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out[:config.MULTI_ASSET_MAX]
 
 
 class LoginTestIn(LoginFields):
@@ -78,6 +99,7 @@ def _campaign_json(c: Campaign):
             "orchestrator": c.orchestrator, "max_turns": c.max_turns,
             "has_session_cookies": bool(c.session_cookies),
             "out_of_scope": getattr(c, "out_of_scope", "") or "",
+            "assets": list(getattr(c, "assets", None) or []),
             "action_tier": getattr(c, "action_tier", "") or "",
             "scan_profile": getattr(c, "scan_profile", "") or "",
             "artifact_target": getattr(c, "artifact_target", "") or "",
@@ -88,6 +110,9 @@ def _campaign_json(c: Campaign):
             "login_pass_field": getattr(c, "login_pass_field", "") or "password",
             "login_token_path": getattr(c, "login_token_path", "") or "token",
             "has_login_password": bool(getattr(c, "login_password", "") or ""),
+            "login_user_b": getattr(c, "login_user_b", "") or "",
+            "has_session_cookies_b": bool(getattr(c, "session_cookies_b", "") or ""),
+            "has_login_password_b": bool(getattr(c, "login_password_b", "") or ""),
             "created_at": c.created_at.isoformat() if c.created_at else None}
 
 
@@ -105,6 +130,7 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  orchestrator=body.orchestrator, max_turns=turns,
                  session_cookies=(body.session_cookies or "")[:8000],
                  out_of_scope=(body.out_of_scope or "")[:4000],
+                 assets=_clean_assets(body.assets),
                  action_tier=_one_of(body.action_tier, _TIERS),
                  scan_profile=_one_of(body.scan_profile, _PROFILES),
                  artifact_target=(body.artifact_target or "").strip()[:600],
@@ -114,7 +140,10 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  login_password=(body.login_password or "")[:300],
                  login_user_field=(body.login_user_field or "username")[:80],
                  login_pass_field=(body.login_pass_field or "password")[:80],
-                 login_token_path=(body.login_token_path or "token")[:120])
+                 login_token_path=(body.login_token_path or "token")[:120],
+                 session_cookies_b=(body.session_cookies_b or "")[:8000],
+                 login_user_b=(body.login_user_b or "")[:300],
+                 login_password_b=(body.login_password_b or "")[:300])
     db.add(c); db.commit()
     return _campaign_json(c)
 
@@ -137,6 +166,8 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.session_cookies = body.session_cookies[:8000]
     if body.out_of_scope is not None:
         c.out_of_scope = body.out_of_scope[:4000]
+    if body.assets is not None:
+        c.assets = _clean_assets(body.assets)
     if body.action_tier is not None:
         c.action_tier = _one_of(body.action_tier, _TIERS)
     if body.scan_profile is not None:
@@ -163,6 +194,16 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.login_pass_field = (body.login_pass_field or "password")[:80]
     if body.login_token_path is not None:
         c.login_token_path = (body.login_token_path or "token")[:120]
+    # Second (low-priv) account. Same "empty password keeps the saved one"
+    # semantics as the primary; clearing the second username drops its password.
+    if body.session_cookies_b is not None:
+        c.session_cookies_b = body.session_cookies_b[:8000]
+    if body.login_user_b is not None:
+        c.login_user_b = (body.login_user_b or "")[:300]
+    if body.login_password_b:
+        c.login_password_b = body.login_password_b[:300]
+    if not (c.login_user_b or ""):
+        c.login_password_b = ""
     db.commit()
     return _campaign_json(c)
 

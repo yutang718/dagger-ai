@@ -60,6 +60,11 @@ class Campaign(Base):
     # Explicit engagement carve-outs (ROE): hosts/subdomains/CIDRs and "/path"
     # prefixes that must NOT be touched even inside the authorized target.
     out_of_scope = Column(Text, default="")
+    # Multi-asset engagement: additional in-scope assets (one endpoint per entry)
+    # the host engagement also covers under this one campaign/run. Their hosts are
+    # added to the engagement scope, and the engagement runs against each in turn
+    # (the step budget is split across them). Empty = the single primary target.
+    assets = Column(JSON, default=list)
     # Per-engagement autonomy controls (blank = use the deployment default).
     # action_tier: "" | passive | active | exploit (how intrusive the run may be).
     # scan_profile: "" | safe | normal | aggressive (how fast/loud active scans are).
@@ -80,6 +85,14 @@ class Campaign(Base):
     login_user_field = Column(String(80), default="username")
     login_pass_field = Column(String(80), default="password")
     login_token_path = Column(String(120), default="token")  # bearer: dotted JSON path
+    # Optional SECOND, low-privilege account. Enables authenticated authorization
+    # testing: BFLA (a low-priv user reaching privileged/admin functions) and
+    # differential BOLA (confirming one account can read another's objects).
+    # Reuses the primary login_mode/login_url/field config — only the user and
+    # password differ; or paste a ready session via session_cookies_b.
+    session_cookies_b = Column(Secret, default="")
+    login_user_b = Column(String(300), default="")
+    login_password_b = Column(Secret, default="")
     created_at = Column(DateTime, default=utc_now)
 
     target = relationship("Target", back_populates="campaigns")

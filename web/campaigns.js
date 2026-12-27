@@ -52,6 +52,8 @@ function campaignForm(ts, existing){
     <textarea id="c-cookies" rows="3" placeholder="${t("campaignForm.cookiesPh")}" style="font-family:var(--mono);font-size:12px"></textarea>
     <label>${t("campaignForm.outOfScope")} <span class="no" style="font-weight:400">${t("campaignForm.outOfScopeHint")}</span></label>
     <textarea id="c-oos" rows="2" placeholder="${t("campaignForm.outOfScopePh")}" style="font-family:var(--mono);font-size:12px"></textarea>
+    <label>${t("campaignForm.assets")} <span class="no" style="font-weight:400">${t("campaignForm.assetsHint")}</span></label>
+    <textarea id="c-assets" rows="2" placeholder="${t("campaignForm.assetsPh")}" style="font-family:var(--mono);font-size:12px"></textarea>
     <label>${t("campaignForm.artifact")} <span class="no" style="font-weight:400">${t("campaignForm.artifactHint")}</span></label>
     <input id="c-artifact" placeholder="${t("campaignForm.artifactPh")}" style="font-family:var(--mono);font-size:12px">
     <div class="row" style="gap:12px">
@@ -101,6 +103,14 @@ function campaignForm(ts, existing){
         <input id="c-login-token" placeholder="${t("login.tokenPath")}" style="font-family:var(--mono);font-size:12px;display:none">
       </div>
     </div>
+    <label style="margin-top:8px">${t("login.secondSection")} <span class="no" style="font-weight:400">${t("login.secondHint")}</span></label>
+    <div style="display:grid;gap:8px">
+      <div class="row" style="gap:8px">
+        <input id="c-login-user-b" placeholder="${t("login.userB")}" autocomplete="off">
+        <input id="c-login-pass-b" type="password" placeholder="${t("login.pass")}" autocomplete="new-password">
+      </div>
+      <textarea id="c-cookies-b" rows="2" placeholder="${t("login.cookiesB")}" style="font-family:var(--mono);font-size:12px"></textarea>
+    </div>
     <label>${t("campaignForm.probes")} <span id="probe-domain" class="no"></span></label>
     <div id="probe-list" style="display:grid;gap:8px"></div>
     <div class="row" style="margin-top:18px"><button id="c-save">${ed?t("common.save"):t("campaignForm.create")}</button>
@@ -144,6 +154,7 @@ function campaignForm(ts, existing){
       $("#c-cookies").insertAdjacentHTML("afterend", '<label><input type="checkbox" id="clear-cookie"> '+t("settings.clear")+'</label>');
     }
     $("#c-oos").value = existing.out_of_scope||"";
+    $("#c-assets").value = (existing.assets||[]).join("\n");
     $("#c-artifact").value = existing.artifact_target||"";
     $("#c-tier").value = existing.action_tier||"";
     $("#c-profile").value = existing.scan_profile||"";
@@ -154,6 +165,12 @@ function campaignForm(ts, existing){
     $("#c-login-pf").value = existing.login_pass_field||"";
     $("#c-login-token").value = existing.login_token_path||"";
     if(existing.has_login_password) $("#c-login-pass").placeholder = t("login.passSaved");
+    $("#c-login-user-b").value = existing.login_user_b||"";
+    if(existing.has_login_password_b) $("#c-login-pass-b").placeholder = t("login.passSaved");
+    if(existing.has_session_cookies_b){
+      $("#c-cookies-b").placeholder = t("settings.keep");
+      $("#c-cookies-b").insertAdjacentHTML("afterend", '<label><input type="checkbox" id="clear-cookie-b"> '+t("settings.clear")+'</label>');
+    }
   }
   // Auto-login: show fields only when a mode is picked. Field-name overrides live
   // under an "advanced" fold; bearer needs the token path, so it opens it.
@@ -191,9 +208,13 @@ function campaignForm(ts, existing){
     const body={ name:$("#c-name").value||"Untitled", probes:chosen,
       orchestrator:$("#c-strat").value, session_cookies:$("#c-cookies").value||"",
       out_of_scope:$("#c-oos").value||"", artifact_target:$("#c-artifact").value||"",
+      assets:($("#c-assets").value||"").split("\n").map(s=>s.trim()).filter(Boolean),
       action_tier:$("#c-tier").value||"", scan_profile:$("#c-profile").value||"",
+      login_user_b:$("#c-login-user-b").value||"", login_password_b:$("#c-login-pass-b").value||"",
+      session_cookies_b:$("#c-cookies-b").value||"",
       max_turns: kind==="host" ? 12 : +($("#c-turns").value||4), ...loginBody(false) };
     if(ed && existing.has_session_cookies && !body.session_cookies && !$("#clear-cookie").checked) delete body.session_cookies;
+    if(ed && existing.has_session_cookies_b && !body.session_cookies_b && !($("#clear-cookie-b")||{}).checked) delete body.session_cookies_b;
     if(!ed) body.target_id=+$("#c-target").value;
     try{
       await api(ed?`/campaigns/${existing.id}`:"/campaigns",

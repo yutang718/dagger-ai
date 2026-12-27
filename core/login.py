@@ -231,3 +231,37 @@ def derive_session(campaign, allow_internal: bool = False, verify_url: str = "")
         res = {**res, "ok": bool(v.get("ok")),
                "diag": (res.get("diag", "") + " | " + v.get("diag", "")).strip(" |")}
     return res
+
+
+class _AccountB:
+    """Presents a campaign's SECOND (low-privilege) account to the login helpers.
+
+    It proxies every attribute to the campaign but overrides login_user /
+    login_password / session_cookies with the `_b` values, so the second account
+    logs in through the SAME login_mode/login_url/field config as the primary —
+    only the username and password differ."""
+
+    def __init__(self, campaign):
+        self._c = campaign
+
+    def __getattr__(self, name):
+        if name == "login_user":
+            return getattr(self._c, "login_user_b", "") or ""
+        if name == "login_password":
+            return getattr(self._c, "login_password_b", "") or ""
+        if name == "session_cookies":
+            return getattr(self._c, "session_cookies_b", "") or ""
+        return getattr(self._c, name)
+
+
+def has_account_b(campaign) -> bool:
+    """True when a second (low-priv) account is configured — either a pasted
+    session (session_cookies_b) or auto-login credentials (login_user_b)."""
+    return bool((getattr(campaign, "login_user_b", "") or "").strip()
+                or (getattr(campaign, "session_cookies_b", "") or "").strip())
+
+
+def derive_session_b(campaign, allow_internal: bool = False, verify_url: str = "") -> dict:
+    """Log in as the campaign's second (low-priv) account. Same mechanics and
+    verification as derive_session, applied through the _AccountB overlay."""
+    return derive_session(_AccountB(campaign), allow_internal, verify_url=verify_url)
