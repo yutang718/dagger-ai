@@ -141,7 +141,16 @@ OAST_ENABLED = _bool("DAGGER_OAST_ENABLED", default=True)
 # Seconds to wait for an out-of-band callback after planting a payload.
 OAST_WAIT_SECONDS = max(1, min(60, int(_env("DAGGER_OAST_WAIT_SECONDS", default="6"))))
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
+
+# Threat-intel enrichment for findings — EPSS (FIRST.org exploit-probability) and
+# CISA KEV (known exploited in the wild). Fail-open: offline/down → skipped.
+INTEL_ENABLED = _bool("DAGGER_INTEL_ENABLED", default=True)
+INTEL_TIMEOUT = int(_env("DAGGER_INTEL_TIMEOUT", default="8"))
+INTEL_KEV_TTL = int(_env("DAGGER_INTEL_KEV_TTL", default="21600"))   # 6h
+INTEL_EPSS_URL = _env("DAGGER_INTEL_EPSS_URL", default="https://api.first.org/data/v1/epss")
+INTEL_KEV_URL = _env("DAGGER_INTEL_KEV_URL",
+                     default="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 

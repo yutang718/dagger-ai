@@ -197,6 +197,14 @@ tr.rowlink[class*="sev-row-"]:hover td:first-child{border-left-color:var(--sev)}
 .badge.cvss-info{background:color-mix(in srgb,var(--info) 13%,transparent);color:var(--info)}
 .badge.err{background:color-mix(in srgb,var(--crit) 16%,transparent);color:var(--crit);
   border:1px solid color-mix(in srgb,var(--crit) 45%,transparent)}
+/* threat-intel triage: exploited-in-the-wild (KEV) + EPSS probability */
+.badge.kev{background:var(--crit);color:#fff;letter-spacing:.3px}
+.badge.epss-hi{background:color-mix(in srgb,var(--high) 16%,transparent);color:var(--high);
+  border:1px solid color-mix(in srgb,var(--high) 45%,transparent)}
+.epss{font-family:var(--mono);font-size:11px;color:var(--muted);margin-left:6px;white-space:nowrap}
+.triage-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 14px;
+  padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--crit) 35%,var(--line));
+  background:color-mix(in srgb,var(--crit) 6%,var(--panel2))}
 .tag.cwe{color:var(--ink);border-color:var(--accent)}
 button.exp{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:8px;
   padding:10px 16px;font-weight:600;cursor:pointer;transition:.15s}

@@ -80,6 +80,8 @@ _ADDITIVE = {
         ("cvss", "FLOAT DEFAULT 0"),
         ("cvss_vector", "VARCHAR(60) DEFAULT ''"),
         ("cwe", "VARCHAR(20) DEFAULT ''"),
+        ("epss", "FLOAT"),
+        ("kev", "BOOLEAN DEFAULT 0"),
     ],
 }
 
