@@ -124,6 +124,9 @@ TOOL_RUNNER_URL = _env("DAGGER_TOOL_RUNNER_URL", default="http://tool-runner:902
 TOOL_RUNNER_TOKEN = _env("DAGGER_TOOL_RUNNER_TOKEN", default="")
 # Max tool invocations per engagement (budget guard).
 MAX_TOOL_STEPS = int(_env("DAGGER_MAX_TOOL_STEPS", default="12"))
+# Multi-asset engagement: the most assets (primary + extras) one campaign/run may
+# cover. The step budget is split across them, so this bounds breadth, not cost.
+MULTI_ASSET_MAX = max(1, int(_env("DAGGER_MULTI_ASSET_MAX", default="6")))
 # How many independent recon/fingerprint tools may run concurrently. The slow
 # part of each is a subprocess / network wait, so overlapping them cuts the
 # recon phase wall-clock sharply without adding host load of concern.
@@ -141,7 +144,7 @@ OAST_ENABLED = _bool("DAGGER_OAST_ENABLED", default=True)
 # Seconds to wait for an out-of-band callback after planting a payload.
 OAST_WAIT_SECONDS = max(1, min(60, int(_env("DAGGER_OAST_WAIT_SECONDS", default="6"))))
 
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 
 # Threat-intel enrichment for findings — EPSS (FIRST.org exploit-probability) and
 # CISA KEV (known exploited in the wild). Fail-open: offline/down → skipped.

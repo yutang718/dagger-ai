@@ -20,6 +20,41 @@ from .probes import get as get_probe
 from .targets import TargetClient
 
 
+def _engagement_assets(primary: str, extra, cap: int) -> list[str]:
+    """Ordered, de-duplicated engagement asset list: the primary endpoint first,
+    then each configured extra asset that is a distinct http(s) URL, capped. A
+    campaign with no extras yields just the primary (unchanged single-asset run)."""
+    out: list[str] = []
+    seen: set = set()
+
+    def _add(ep: str):
+        ep = (ep or "").strip()
+        if not ep:
+            return
+        key = ep.rstrip("/")
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(ep)
+
+    _add(primary)
+    for ep in (extra or []):
+        if len(out) >= cap:
+            break
+        e = (ep or "").strip()
+        if e.startswith("http://") or e.startswith("https://"):
+            _add(e)
+    return out[:cap]
+
+
+def _split_budget(total: int, n: int) -> int:
+    """Per-asset step budget so N assets together stay within ~the single-asset
+    budget (breadth over depth). n<=1 keeps the full budget (unchanged)."""
+    if n <= 1:
+        return total
+    return max(2, total // n)
+
+
 def _accumulated_profile(db, target: Target, exclude_run_id: int | None = None) -> dict:
     """Build this target's intel profile from EVERY prior engagement, so each new
     scan starts from the latest accumulated picture (ports, stack, WAF, subdomains,
@@ -78,10 +113,16 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         tclient = TargetClient(target)
         # Engagement scope (ROE): the target is in bounds; the campaign's
         # out-of-scope carve-outs are refused by both the tool gate and the
-        # target HTTP client. Set on a context var for this run's thread.
+        # target HTTP client. Multi-asset: every configured extra asset's host is
+        # also put in bounds. Set on a context var for this run's thread.
         from . import scope as _scopemod
+        _assets = _engagement_assets(target.endpoint or "",
+                                     getattr(campaign, "assets", None) or [],
+                                     config.MULTI_ASSET_MAX)
+        _asset_hosts = "\n".join(h for ep in _assets if (h := _scopemod._split(ep)[0]))
         _scopemod.current.set(_scopemod.from_campaign(
-            target.endpoint or "", getattr(campaign, "out_of_scope", "") or ""))
+            target.endpoint or "", getattr(campaign, "out_of_scope", "") or "",
+            in_scope=_asset_hosts))
         from . import tools_client, login
         # Auto-login: if credentials are configured, log in now and fold the
         # captured session (cookies and/or an Authorization token) into the
@@ -171,18 +212,33 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
             # planner so this engagement starts from the latest known picture.
             prior_brief = profile.profile_brief(
                 _accumulated_profile(db, target, exclude_run_id=run_id), lang)
-            operator.run_engagement(
-                target.endpoint or "", campaign.probes or list(operator.MODULES),
-                bool(target.allow_internal),
-                min(campaign.max_turns or config.MAX_TOOL_STEPS, config.MAX_TOOL_STEPS),
-                attacker.client, on_attempt=_emit_host,
-                cancelled=cancel.is_set, lang=lang,
-                cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
-                relogin=_relogin, verify_url=_verify_url,
-                action_tier=getattr(campaign, "action_tier", "") or "",
-                scan_profile=getattr(campaign, "scan_profile", "") or "",
-                artifact=getattr(campaign, "artifact_target", "") or "",
-                cookies_b=_raw_cookies_b, authz_b=_authz_b)
+            # Multi-asset engagement: run against each in-scope asset (primary
+            # first) under this one run, splitting the step budget so breadth
+            # across assets stays within ~the single-asset budget. A single-asset
+            # campaign runs exactly as before.
+            _total = min(campaign.max_turns or config.MAX_TOOL_STEPS, config.MAX_TOOL_STEPS)
+            _per_asset = _split_budget(_total, len(_assets))
+            for _i, _asset in enumerate(_assets):
+                if cancel.is_set():
+                    break
+                if len(_assets) > 1:
+                    from .records import AttemptRec, StepRec
+                    _emit_host(AttemptRec(
+                        "engagement-asset",
+                        f"Engage asset {_i + 1}/{len(_assets)}: {_asset}",
+                        [StepRec("plan", f"asset={_asset}", f"budget {_per_asset} steps",
+                                 "multi-asset engagement")], False, 0.0, phase="plan"))
+                operator.run_engagement(
+                    _asset, campaign.probes or list(operator.MODULES),
+                    bool(target.allow_internal), _per_asset,
+                    attacker.client, on_attempt=_emit_host,
+                    cancelled=cancel.is_set, lang=lang,
+                    cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
+                    relogin=_relogin, verify_url=_verify_url,
+                    action_tier=getattr(campaign, "action_tier", "") or "",
+                    scan_profile=getattr(campaign, "scan_profile", "") or "",
+                    artifact=getattr(campaign, "artifact_target", "") or "",
+                    cookies_b=_raw_cookies_b, authz_b=_authz_b)
         else:
             for probe_id in (campaign.probes or []):
                 if cancel.is_set():

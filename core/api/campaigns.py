@@ -32,6 +32,7 @@ class CampaignIn(LoginFields):
     max_turns: int = 6
     session_cookies: str = ""
     out_of_scope: str = ""
+    assets: list[str] = []
     action_tier: str = ""
     scan_profile: str = ""
     artifact_target: str = ""
@@ -48,6 +49,7 @@ class CampaignPatch(BaseModel):
     max_turns: int | None = None
     session_cookies: str | None = None
     out_of_scope: str | None = None
+    assets: list[str] | None = None
     action_tier: str | None = None
     scan_profile: str | None = None
     artifact_target: str | None = None
@@ -72,6 +74,18 @@ def _one_of(value, allowed):
     return v if v in allowed else ""
 
 
+def _clean_assets(assets):
+    """Bounded, de-duplicated list of non-empty asset endpoints. The engine
+    re-validates each (http(s) only, dedup, cap) when it runs the engagement."""
+    out, seen = [], set()
+    for a in (assets or []):
+        s = (a or "").strip()[:600]
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out[:config.MULTI_ASSET_MAX]
+
+
 class LoginTestIn(LoginFields):
     target_id: int | None = None
     allow_internal: bool = False
@@ -85,6 +99,7 @@ def _campaign_json(c: Campaign):
             "orchestrator": c.orchestrator, "max_turns": c.max_turns,
             "has_session_cookies": bool(c.session_cookies),
             "out_of_scope": getattr(c, "out_of_scope", "") or "",
+            "assets": list(getattr(c, "assets", None) or []),
             "action_tier": getattr(c, "action_tier", "") or "",
             "scan_profile": getattr(c, "scan_profile", "") or "",
             "artifact_target": getattr(c, "artifact_target", "") or "",
@@ -115,6 +130,7 @@ def create_campaign(body: CampaignIn, _: str = auth.auth_dep, db: Session = Depe
                  orchestrator=body.orchestrator, max_turns=turns,
                  session_cookies=(body.session_cookies or "")[:8000],
                  out_of_scope=(body.out_of_scope or "")[:4000],
+                 assets=_clean_assets(body.assets),
                  action_tier=_one_of(body.action_tier, _TIERS),
                  scan_profile=_one_of(body.scan_profile, _PROFILES),
                  artifact_target=(body.artifact_target or "").strip()[:600],
@@ -150,6 +166,8 @@ def update_campaign(cid: int, body: CampaignPatch, _: str = auth.auth_dep,
         c.session_cookies = body.session_cookies[:8000]
     if body.out_of_scope is not None:
         c.out_of_scope = body.out_of_scope[:4000]
+    if body.assets is not None:
+        c.assets = _clean_assets(body.assets)
     if body.action_tier is not None:
         c.action_tier = _one_of(body.action_tier, _TIERS)
     if body.scan_profile is not None:

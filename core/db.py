@@ -71,6 +71,7 @@ _ADDITIVE = {
         ("login_pass_field", "VARCHAR(80) DEFAULT 'password'"),
         ("login_token_path", "VARCHAR(120) DEFAULT 'token'"),
         ("out_of_scope", "TEXT DEFAULT ''"),
+        ("assets", "JSON"),
         ("action_tier", "VARCHAR(12) DEFAULT ''"),
         ("scan_profile", "VARCHAR(12) DEFAULT ''"),
         ("artifact_target", "VARCHAR(600) DEFAULT ''"),
