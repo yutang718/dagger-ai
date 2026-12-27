@@ -141,7 +141,7 @@ OAST_ENABLED = _bool("DAGGER_OAST_ENABLED", default=True)
 # Seconds to wait for an out-of-band callback after planting a payload.
 OAST_WAIT_SECONDS = max(1, min(60, int(_env("DAGGER_OAST_WAIT_SECONDS", default="6"))))
 
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 
 # Threat-intel enrichment for findings — EPSS (FIRST.org exploit-probability) and
 # CISA KEV (known exploited in the wild). Fail-open: offline/down → skipped.
