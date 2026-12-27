@@ -54,9 +54,9 @@ async function viewReports(){
     if(!previous.some(r=>r.id===s.base)) s.base=previous[0]?.id||0;
     const options=(list,value)=>list.map(r=>reportOption(r.id,
       `#${r.id} · ${fmtDate(r.started_at)} · ${statusLabel(r.status)}`,value)).join("");
-    main().innerHTML=`<div class="spread"><h1>${t("nav.reports")}</h1>
-      <select id="report-target" aria-label="${t("col.target")}">${targets.map(x=>reportOption(x.id,x.name,s.tid)).join("")}</select></div>
+    main().innerHTML=`<div class="spread"><h1>${t("nav.reports")}</h1></div>
       <div class="panel report-controls">
+        <label class="rt-target">${t("col.target")}<select id="report-target" aria-label="${t("col.target")}">${targets.map(x=>reportOption(x.id,x.name,s.tid)).join("")}</select></label>
         <div class="report-tabs">${["history","single","compare"].map(k=>
           `<button class="sm ${s.mode===k?"":"ghost"}" aria-pressed="${s.mode===k}" data-mode="${k}">${R(k)}</button>`).join("")}</div>
         ${compare&&previous.length?`<label>${R("baseline")}<select id="report-base">${options(previous,s.base)}</select></label>`:""}

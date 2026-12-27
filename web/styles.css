@@ -594,6 +594,10 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .report-tabs { padding:4px; background:var(--panel2); border-radius:10px; }
 .report-tabs .ghost { border-color:transparent; }
 .report-controls label { display:grid; gap:5px; margin:0; min-width:0; flex:1 1 225px; }
+/* Target picker sits with the other controls, but stays compact instead of
+   stretching to fill the row (don't grow; cap its width). */
+.report-controls label.rt-target { flex:0 1 260px; }
+.report-controls label.rt-target select { width:100%; }
 .report-controls select { width:auto; max-width:100%; }
 .report-controls input { flex:1 1 215px; min-width:0; }
 .report-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:16px 0; }
