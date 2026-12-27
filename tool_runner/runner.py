@@ -35,6 +35,11 @@ TOKEN = os.getenv("TOOL_RUNNER_TOKEN", "")
 # demo targets can reach. Point it at a routable host for external engagements.
 OAST = oast.OastStore()
 OAST_HOST = os.getenv("DAGGER_OAST_HOST", "tool-runner:9020")
+# Callback scheme. Default cleartext: an OAST catcher receives blind out-of-band
+# callbacks (SSRF/RCE payloads that can only speak http) from the target to this
+# internal host — TLS is not available there. Set DAGGER_OAST_SCHEME=https when
+# the catcher is fronted by a TLS terminator for external engagements.
+OAST_SCHEME = os.getenv("DAGGER_OAST_SCHEME", "http")
 
 
 NUCLEI_TEMPLATES_DIR = os.path.expanduser("~/nuclei-templates")
@@ -125,7 +130,7 @@ def oast_register(x_runner_token: str = Header(default="")):
     """Mint a correlation token + the callback URL to plant in a blind payload."""
     _auth(x_runner_token)
     token = OAST.register()
-    return {"correlation_id": token, "url": f"http://{OAST_HOST}/oast/c/{token}",
+    return {"correlation_id": token, "url": f"{OAST_SCHEME}://{OAST_HOST}/oast/c/{token}",
             "host": OAST_HOST}
 
 
