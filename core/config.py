@@ -133,7 +133,15 @@ PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
 # old strictly-serial single-pick loop. Capped per round by the step budget too.
 MAX_FRONTIER = max(1, min(8, int(_env("DAGGER_MAX_FRONTIER", default="4"))))
 
-VERSION = "1.20.0"
+# Out-of-band (OAST) blind-vuln confirmation via the tool-runner's built-in
+# callback catcher (see core/oast.py). On by default: it is self-hosted (no
+# third-party interaction server) and only adds a bounded callback probe +
+# short poll. Set DAGGER_OAST_ENABLED=false to turn the blind path off entirely.
+OAST_ENABLED = _bool("DAGGER_OAST_ENABLED", default=True)
+# Seconds to wait for an out-of-band callback after planting a payload.
+OAST_WAIT_SECONDS = max(1, min(60, int(_env("DAGGER_OAST_WAIT_SECONDS", default="6"))))
+
+VERSION = "1.22.0"
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 

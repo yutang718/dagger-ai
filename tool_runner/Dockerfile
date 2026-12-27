@@ -94,7 +94,7 @@ COPY --from=gobuild /stage/bin/ /usr/local/bin/
 COPY --from=gobuild /stage/home/ /root/
 
 WORKDIR /srv
-COPY tools.py runner.py ./
+COPY tools.py runner.py oast.py ./
 
 EXPOSE 9020
 # Launch via `python3 -m uvicorn` — Kali's apt uvicorn package doesn't put a
