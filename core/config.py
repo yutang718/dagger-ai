@@ -133,7 +133,16 @@ PARALLEL_WORKERS = int(_env("DAGGER_PARALLEL_WORKERS", default="5"))
 # old strictly-serial single-pick loop. Capped per round by the step budget too.
 MAX_FRONTIER = max(1, min(8, int(_env("DAGGER_MAX_FRONTIER", default="4"))))
 
-VERSION = "1.20.0"
+VERSION = "1.24.0"
+
+# Threat-intel enrichment for findings — EPSS (FIRST.org exploit-probability) and
+# CISA KEV (known exploited in the wild). Fail-open: offline/down → skipped.
+INTEL_ENABLED = _bool("DAGGER_INTEL_ENABLED", default=True)
+INTEL_TIMEOUT = int(_env("DAGGER_INTEL_TIMEOUT", default="8"))
+INTEL_KEV_TTL = int(_env("DAGGER_INTEL_KEV_TTL", default="21600"))   # 6h
+INTEL_EPSS_URL = _env("DAGGER_INTEL_EPSS_URL", default="https://api.first.org/data/v1/epss")
+INTEL_KEV_URL = _env("DAGGER_INTEL_KEV_URL",
+                     default="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 

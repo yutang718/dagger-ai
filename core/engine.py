@@ -178,9 +178,11 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                     _persist(db, run_id, a, probe, ctx)
                     db.commit()
 
+        triage = _enrich_findings(db, run_id)
         run.summary = {
             "attempts": ctx["attempts"],
             "successes": ctx["success"],
+            "triage": triage,
             "severity": ctx["sev"],
             "worst": taxonomy.worst([s for s, n in ctx["sev"].items() if n]),
             "usage": meter.as_dict(),
@@ -197,6 +199,41 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         db.close()
         if http is not None:
             http.close()
+
+
+def _enrich_findings(db, run_id) -> dict:
+    """Stamp EPSS + KEV onto CVE-bearing findings of the run and return a triage
+    summary. Fail-open: any error (incl. no internet) leaves findings untouched
+    and returns an empty triage block."""
+    try:
+        from . import intel
+        if not intel.enabled():
+            return {}
+        rows = db.scalars(select(Finding).where(Finding.run_id == run_id)).all()
+        by_cve: dict[str, list] = {}
+        for f in rows:
+            for c in intel.cves_in(f.title, f.evidence, f.description):
+                by_cve.setdefault(c, []).append(f)
+        if not by_cve:
+            return {}
+        data = intel.enrich(list(by_cve))
+        if not data:
+            return {}
+        kev_cves, high_epss = [], 0
+        for c, info in data.items():
+            ev = info.get("epss")
+            for f in by_cve.get(c, []):
+                f.epss = ev
+                f.kev = bool(info.get("kev"))
+            if info.get("kev"):
+                kev_cves.append(c)
+            if ev is not None and ev >= intel.EPSS_HIGH:
+                high_epss += 1
+        db.flush()
+        return {"kev": sorted(set(kev_cves)), "kev_count": len(set(kev_cves)),
+                "high_epss_count": high_epss, "enriched": len(data)}
+    except Exception:
+        return {}
 
 
 def _persist(db, run_id, a, probe, ctx):

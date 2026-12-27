@@ -158,6 +158,9 @@ class Finding(Base):
     cwe = Column(String(20), default="")          # e.g. CWE-89
     owasp = Column(String(20), default="")
     atlas = Column(String(40), default="")
+    # Threat intel (populated post-run for CVE-bearing findings; null = unknown).
+    epss = Column(Float, nullable=True)           # FIRST.org exploit probability 0..1
+    kev = Column(Boolean, default=False)          # in CISA Known-Exploited catalogue
     description = Column(RedactedText, default="")
     evidence = Column(RedactedText, default="")
     remediation = Column(RedactedText, default="")
