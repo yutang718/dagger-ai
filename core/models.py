@@ -60,6 +60,11 @@ class Campaign(Base):
     # Explicit engagement carve-outs (ROE): hosts/subdomains/CIDRs and "/path"
     # prefixes that must NOT be touched even inside the authorized target.
     out_of_scope = Column(Text, default="")
+    # Multi-asset engagement: additional in-scope assets (one endpoint per entry)
+    # the host engagement also covers under this one campaign/run. Their hosts are
+    # added to the engagement scope, and the engagement runs against each in turn
+    # (the step budget is split across them). Empty = the single primary target.
+    assets = Column(JSON, default=list)
     # Per-engagement autonomy controls (blank = use the deployment default).
     # action_tier: "" | passive | active | exploit (how intrusive the run may be).
     # scan_profile: "" | safe | normal | aggressive (how fast/loud active scans are).
