@@ -59,7 +59,8 @@ def snapshot(tag: str = "startup") -> None:
 # elsewhere). {table: [(column, DDL type + default)]}.
 _ADDITIVE = {
     "targets": [("allow_internal", "BOOLEAN DEFAULT 0")],
-    "attempts": [("phase", "VARCHAR(30) DEFAULT ''")],
+    "attempts": [("phase", "VARCHAR(30) DEFAULT ''"),
+                 ("errored", "BOOLEAN DEFAULT 0")],
     "campaigns": [
         ("session_cookies", "TEXT DEFAULT ''"),
         ("login_mode", "VARCHAR(10) DEFAULT ''"),

@@ -26,9 +26,10 @@ function openAttempt(a){
           ? `<div class="md resp">${mdToHtml(s.response||"")}</div>`
           : `<pre class="resp">${esc(s.response)}</pre>`}</div></div>`).join("");
   openDrawer(`<span class="close-x" data-close-drawer>×</span>
-    <h2>${a.success?(isReal(a)?"✔ ":"ℹ "):""}${esc(techLabel(a.probe||a.technique))}</h2>
+    <h2>${isErrored(a)?"⚠ ":(a.success?(isReal(a)?"✔ ":"ℹ "):"")}${esc(techLabel(a.probe||a.technique))}</h2>
     <div class="row" style="gap:8px;margin-bottom:10px">
       ${kindBadge(a)}
+      ${isErrored(a)?`<span class="badge err">${t("attempt.errored")}</span>`:""}
       <span class="badge sev-${a.severity}">${sevLabel(a.severity)}</span>
       ${a.phase?`<span class="tag">${esc(phaseLabel(a.phase))}</span>`:""}
       ${a.owasp?`<span class="tag">${a.owasp}</span>`:""}${a.atlas?`<span class="tag">${a.atlas}</span>`:""}
@@ -134,6 +135,10 @@ function resultOf(a){
    info-severity success (e.g. "WAF/gateway detected") is intel, not a vuln, so
    it never gets the "exploitable — confirmed" exploit card. */
 const isReal = a => a && a.success && a.severity && a.severity !== "info";
+/* OUR tooling failed to complete this check (tool-runner offline/error, or a
+   tool timed out/crashed). Distinct from a clean "ran, nothing found" — never
+   render it as benign. */
+const isErrored = a => a && a.errored === true;
 const resultLabel = a => isReal(a) ? t("result.finding") : t("result.detected");
 function isExploit(a){
   if(["plan","report","validate","postexploit"].includes(a.phase)) return false;
@@ -157,4 +162,4 @@ function exploitCard(a){
   </div>`;
 }
 
-export { techLabel, openAttempt, openFinding, aiBadge, kindBadge, resultLabel, phaseChip, isReal, isExploit, impactOf };
+export { techLabel, openAttempt, openFinding, aiBadge, kindBadge, resultLabel, phaseChip, isReal, isErrored, isExploit, impactOf };

@@ -455,10 +455,16 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
         return AttemptRec(name, f"Run {mod}",
                           [StepRec("tool", res.get("command", mod), tag + err,
                                    f"{phase}: {name}")],
-                          False, 0.0, rationale=rat, phase=phase)
+                          False, 0.0, rationale=rat, phase=phase, errored=runner_err)
     findings = res.get("findings", []) or []
     obs = res.get("observations", []) or []
     out = (res.get("stdout", "") or "")
+    # A tool that came back with NO return code but an error set did not complete
+    # (timeout / spawn failure) — that is OUR tool failing, not a clean scan. A
+    # gated (policy/scope) skip is intentional, not an error. Mark a real failure
+    # so it can never be shown or summarised as "no problem".
+    tool_failed = (res.get("returncode") is None and bool(res.get("error"))
+                   and not res.get("gated"))
     body = out
     if obs:
         body = "OBSERVATIONS:\n" + "\n".join(obs[:40]) + ("\n\n---\n" + out if out else "")
@@ -466,7 +472,12 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
         body += f"\n[error] {res['error']}"
     success = bool(findings)
     evidence = findings[0].get("evidence", "") if findings else ""
-    if zh:
+    if tool_failed:
+        err = str(res.get("error", "") or "")
+        rationale = (f"{name}：工具执行未完成（{err}）——本项检测未完成，结论不可信，不能视为无问题。" if zh
+                     else f"{name}: tool run did not complete ({err}) — this check is INCOMPLETE and is "
+                          "NOT a clean result.")
+    elif zh:
         rationale = (f"{name}：发现 {len(findings)} 项问题。" if findings
                      else f"{name}：未发现问题；{len(obs)} 条观测。")
     else:
@@ -476,7 +487,7 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
                       [StepRec("tool", res.get("command", mod), body[:6000],
                                f"{phase}: {name}", res.get("duration_ms", 0))],
                       success, 1.0 if success else 0.0, evidence, rationale,
-                      findings=findings, phase=phase)
+                      findings=findings, phase=phase, errored=tool_failed)
 
 
 _API_SPEC_PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs",
@@ -1009,17 +1020,35 @@ def _plan(client, url, host, chosen, lang="en", prior_profile=""):
 
 def _summary(client, host, attempts, lang="en", impact=""):
     allf = [f for a in attempts for f in a.findings]
+    # Coverage gap: checks that did NOT complete because our tooling failed
+    # (tool-runner offline/error, or a tool timed out/crashed). Their surface is
+    # UNTESTED — the summary must say so, never imply those areas are clean.
+    errored = sorted({getattr(a, "technique", "") or "a tool"
+                      for a in attempts if getattr(a, "errored", False)})
+    gap_en = ("" if not errored else
+              f"\n\n⚠ COVERAGE GAP: {len(errored)} check(s) did NOT complete because the tool-runner "
+              f"was offline or a tool errored ({', '.join(errored[:8])}). Those areas are UNTESTED — do "
+              "NOT state or imply they are clean; recommend re-running once the tool-runner is healthy.")
+    gap_zh = ("" if not errored else
+              f"\n\n⚠ 覆盖缺口：有 {len(errored)} 项检测因工具运行器离线或工具出错而未完成"
+              f"（{', '.join(errored[:8])}）。这些面未经测试——不得表述或暗示其无问题，建议工具运行器恢复后重跑。")
     if client.online and allf:
         brief = "\n".join(f"- [{f.get('severity')}] {f.get('title')} ({f.get('owasp','')})" for f in allf[:40])
         user = f"Host: {host}\nFindings:\n{untrusted.wrap(brief, 'findings from tool output')}"
         if impact:
             user += "\n\nPOST-EXPLOITATION IMPACT ASSESSMENT (realised impact of the proven foothold):\n" \
                     + impact.strip()[:2000]
+        if errored:
+            user += (gap_zh if lang == "zh" else gap_en)
         out = client.complete(_SUM_SYS + _lang_suffix(lang), user,
                               temperature=ANALYTIC_TEMP, max_tokens=2048)
         if out.strip():
             return out.strip()
     if not allf:
+        if errored:   # nothing found, but checks failed → NOT a clean bill of health
+            return ((f"未对 {host} 确认到漏洞，但本次有检测未完成（见下）。{gap_zh}") if lang == "zh"
+                    else (f"No vulnerabilities were confirmed against {host}, but some checks did not "
+                          f"complete this run (see below).{gap_en}"))
         return (f"在所选模块下，未对 {host} 确认到漏洞。" if lang == "zh"
                 else f"No vulnerabilities were confirmed against {host} with the selected modules.")
     bysev = {}

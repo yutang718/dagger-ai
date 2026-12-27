@@ -3,7 +3,7 @@ import { S, main, t, phaseLabel, statusLabel, esc, strategyLabel, $, stripMd } f
 import { isLiveRun, pollRun } from "./polling.js";
 import { usageInline } from "./usage.js";
 import { openRun } from "./runs.js";
-import { techLabel, openAttempt, kindBadge, phaseChip, isReal, isExploit, impactOf } from "./details.js";
+import { techLabel, openAttempt, kindBadge, phaseChip, isReal, isErrored, isExploit, impactOf } from "./details.js";
 
 /* ---------- live monitor ---------- */
 async function viewMonitor(){
@@ -91,11 +91,13 @@ function feedHtml(attempts){
     const ms=(a.steps||[]).reduce((n,s)=>n+(s.latency_ms||0),0);
     const raw=a.rationale||((a.steps||[])[0]||{}).response||((a.steps||[])[0]||{}).prompt||"";
     const txt=esc(stripMd(raw).replace(/\s+/g," ").trim().slice(0,130));
-    return `<div class="fev ${a.success?"ok":""}">
+    return `<div class="fev ${isErrored(a)?"err":(a.success?"ok":"")}">
       <div class="fh"><span class="fh-l">${kindBadge(a)} ${phaseChip(a)} <span class="mono">${esc(techLabel(a.technique))}</span></span>
-        <span class="fh-r">${ms?ms+" ms":""}${a.success?(isReal(a)
-          ? ` · <b style="color:var(--crit)">${t("monitor.exploited")}</b>`
-          : ` · <span class="fh-det">${t("monitor.detected")}</span>`):""}</span></div>
+        <span class="fh-r">${ms?ms+" ms":""}${isErrored(a)
+          ? ` · <b style="color:var(--crit)">⚠ ${t("monitor.errored")}</b>`
+          : (a.success?(isReal(a)
+            ? ` · <b style="color:var(--crit)">${t("monitor.exploited")}</b>`
+            : ` · <span class="fh-det">${t("monitor.detected")}</span>`):"")}</span></div>
       ${txt?`<div class="fp">${txt}</div>`:""}
       ${a.success&&isExploit(a)&&impactOf(a)?`<div class="fimp">▶ ${esc(impactOf(a))}</div>`:""}</div>`;
   }).join("");
