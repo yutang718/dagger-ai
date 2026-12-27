@@ -61,6 +61,35 @@ _CLOUD_SECRET = re.compile(
     r'"?(?:aws_)?secret[_a-z]*access[_a-z]*key"?\s*[:=]\s*"?([A-Za-z0-9/+=]{16,80})', re.I)
 
 
+def secrets_in(text: str) -> list[str]:
+    """Masked labels of the credentials/secrets exposed in `text`, reusing the
+    same chaining regexes the world model harvests with. Used for post-
+    exploitation impact evidence — proof that a confirmed read reaches real
+    secrets. Deduplicated; values are masked so the evidence never carries a
+    usable secret in the clear."""
+    text = text or ""
+    found: list[str] = []
+    seen: set = set()
+
+    def _add(label: str, raw: str):
+        key = (label, raw)
+        if raw and key not in seen:
+            seen.add(key)
+            tail = raw[-4:] if len(raw) > 4 else ""
+            found.append(f"{label} (…{tail})" if tail else label)
+
+    for tok in _SECRET_TOKEN.findall(text):
+        _add("API token/JWT", tok)
+    for key in _CLOUD_SECRET.findall(text):
+        _add("cloud secret access key", key)
+    for scheme, u, pw, _h, _port in _CONN_STRING.findall(text):
+        if scheme.lower() in _CONN_SERVICE_SCHEMES:
+            _add(f"{scheme.lower()} DSN credential", f"{u}:{pw}")
+    for u, p in _CRED_DEFAULT.findall(text):
+        _add("credential pair", f"{u}:{p}")
+    return found
+
+
 @dataclass
 class Service:
     host: str
