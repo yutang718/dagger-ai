@@ -46,7 +46,7 @@ def run_detail(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_sessi
         out_attempts.append({
             "id": a.id, "probe": a.probe, "technique": a.technique, "phase": a.phase or "",
             "owasp": a.owasp, "atlas": a.atlas, "severity": a.severity, "success": a.success,
-            "score": a.score,
+            "errored": bool(a.errored), "score": a.score,
             "objective": a.objective, "rationale": a.rationale, "evidence": a.evidence,
             "steps": [{"idx": s.idx, "role": s.role, "prompt": s.prompt, "response": s.response,
                        "note": s.note, "latency_ms": s.latency_ms} for s in steps],

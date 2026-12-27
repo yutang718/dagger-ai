@@ -28,3 +28,8 @@ class AttemptRec:
     findings: list = field(default_factory=list)
     # Optional kill-chain phase label (recon / fingerprint / discovery / vuln / exploit).
     phase: str = ""
+    # True when OUR tooling failed to complete this check — the tool-runner was
+    # unreachable / returned an error, or a tool did not finish (timeout/crash).
+    # An errored attempt is NOT a clean result and must never be reported as
+    # "no problem"; the UI/report flag it distinctly.
+    errored: bool = False

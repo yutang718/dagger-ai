@@ -141,7 +141,7 @@ OAST_ENABLED = _bool("DAGGER_OAST_ENABLED", default=True)
 # Seconds to wait for an out-of-band callback after planting a payload.
 OAST_WAIT_SECONDS = max(1, min(60, int(_env("DAGGER_OAST_WAIT_SECONDS", default="6"))))
 
-VERSION = "1.22.0"
+VERSION = "1.23.0"
 
 DATA_KEY = _env("DAGGER_DATA_KEY")
 

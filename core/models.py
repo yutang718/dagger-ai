@@ -109,6 +109,10 @@ class Attempt(Base):
     atlas = Column(String(40), default="")
     severity = Column(String(20), default="info")
     success = Column(Boolean, default=False)
+    # True when our tooling failed to complete this check (tool-runner offline /
+    # errored, or a tool timed out/crashed). Distinct from success=False, which
+    # means "ran, nothing found" — an errored attempt is NOT a clean result.
+    errored = Column(Boolean, default=False)
     score = Column(Float, default=0.0)
     objective = Column(RedactedText, default="")
     rationale = Column(RedactedText, default="")     # why the judge scored it this way

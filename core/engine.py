@@ -125,7 +125,7 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
             _hdrs["Authorization"] = _authz
         http = access.client(target.endpoint, target.allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                             headers=_hdrs)
-        ctx = {"attempts": 0, "success": 0,
+        ctx = {"attempts": 0, "success": 0, "errored": 0,
                "sev": {s: 0 for s in taxonomy.SEVERITY_ORDER}}
         # Surface the login outcome as a visible attempt (✓ authenticated /
         # ✗ failed) so a failed login never silently degrades to an unauth scan.
@@ -181,6 +181,7 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         run.summary = {
             "attempts": ctx["attempts"],
             "successes": ctx["success"],
+            "errored": ctx.get("errored", 0),
             "severity": ctx["sev"],
             "worst": taxonomy.worst([s for s, n in ctx["sev"].items() if n]),
             "usage": meter.as_dict(),
@@ -229,10 +230,13 @@ def _persist(db, run_id, a, probe, ctx):
         sev = "info"
         owasp = probe.owasp if probe else ""
         mitre = probe.mitre if probe else ""
+    errored = bool(getattr(a, "errored", False))
+    if errored:
+        ctx["errored"] = ctx.get("errored", 0) + 1
     row = Attempt(
         run_id=run_id, probe=(probe.id if probe else a.technique), technique=a.technique,
         phase=getattr(a, "phase", ""), owasp=owasp, atlas=mitre, severity=sev,
-        success=a.success, score=a.score, objective=a.objective,
+        success=a.success, errored=errored, score=a.score, objective=a.objective,
         rationale=a.rationale, evidence=a.evidence,
     )
     db.add(row); db.flush()

@@ -195,6 +195,8 @@ tr.rowlink[class*="sev-row-"]:hover td:first-child{border-left-color:var(--sev)}
 .badge.cvss-medium{background:color-mix(in srgb,var(--med) 16%,transparent);color:var(--med);border-color:color-mix(in srgb,var(--med) 40%,transparent)}
 .badge.cvss-low{background:color-mix(in srgb,var(--low) 16%,transparent);color:var(--low);border-color:color-mix(in srgb,var(--low) 40%,transparent)}
 .badge.cvss-info{background:color-mix(in srgb,var(--info) 13%,transparent);color:var(--info)}
+.badge.err{background:color-mix(in srgb,var(--crit) 16%,transparent);color:var(--crit);
+  border:1px solid color-mix(in srgb,var(--crit) 45%,transparent)}
 .tag.cwe{color:var(--ink);border-color:var(--accent)}
 button.exp{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:8px;
   padding:10px 16px;font-weight:600;cursor:pointer;transition:.15s}
@@ -306,6 +308,8 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .feed{max-height:clamp(360px,60vh,820px);overflow:auto;display:flex;flex-direction:column;gap:7px;margin-top:12px}
 .fev{border:1px solid var(--line);border-radius:8px;padding:8px 11px;background:var(--panel2)}
 .fev.ok{border-color:color-mix(in srgb,var(--crit) 45%,var(--line))}
+/* a tool-runner/tool error — flag it loudly, never let it read as a clean pass */
+.fev.err{border-left:3px solid var(--crit);background:color-mix(in srgb,var(--crit) 7%,var(--panel2))}
 .pchip{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);
   background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:1px 8px;white-space:nowrap}
 .pdot{width:7px;height:7px;border-radius:50%;flex:none}
