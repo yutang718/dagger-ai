@@ -7,3 +7,6 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+
+# Node deps (jsdom etc. for UI tests) — never commit
+node_modules/

@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 
 from sqlalchemy import select
 
-from . import risks, scoring, taxonomy
+from . import intel, risks, scoring, taxonomy
 from .models import Attempt, Campaign, Run, Step, Target, utc_now
 
 
@@ -99,7 +99,12 @@ def build_report(db, target: Target, run_id=None, baseline_id=None) -> dict:
             value = _score(risks.representative(per_run[rid]))
             observations.append({"run_id": rid, "severity": value["severity"],
                                  "cvss": value["cvss"], "score_source": value["score_source"]})
+        # Threat intel is a property of the CVE, stable across runs: take the
+        # strongest signal any observation of this risk carried.
+        epss_vals = [r.epss for r in rows if getattr(r, "epss", None) is not None]
         fd = dict(_score(f), endpoint=identity(all_runs[f.run_id])["endpoint"],
+                  epss=(max(epss_vals) if epss_vals else None),
+                  kev=any(bool(getattr(r, "kev", False)) for r in rows),
                   risk_id=key, run_id=f.run_id, attempt_id=f.attempt_id, observations=observations,
                   atlas=f.atlas or "", description=f.description or "", remediation=f.remediation or "",
                   affected=[f.evidence.strip()[:300]] if f.evidence else [],
@@ -117,7 +122,10 @@ def build_report(db, target: Target, run_id=None, baseline_id=None) -> dict:
         (findings if current else missing).append(fd)
 
     def ranked(f):
-        return taxonomy.SEVERITY_SCORE.get(f["severity"], 0), f["cvss"], f["risk_id"]
+        # Triage order: known-exploited-in-the-wild first, then EPSS probability,
+        # then severity and CVSS — lead with what is actually being exploited.
+        return (1 if f.get("kev") else 0, f.get("epss") or 0.0,
+                taxonomy.SEVERITY_SCORE.get(f["severity"], 0), f["cvss"], f["risk_id"])
 
     findings.sort(key=ranked, reverse=True)
     missing.sort(key=ranked, reverse=True)
@@ -155,7 +163,11 @@ def build_report(db, target: Target, run_id=None, baseline_id=None) -> dict:
         "summary": {"total": len(findings), "by_severity": dict(sev),
                     "by_status": dict(statuses), "active": len(active),
                     "active_worst": taxonomy.worst([f["severity"] for f in active]) if active else None,
-                    "worst": taxonomy.worst(sev), "exec_summary": summary},
+                    "worst": taxonomy.worst(sev), "exec_summary": summary,
+                    # Triage headline: how many ACTIVE findings are exploited in the
+                    # wild (KEV) or carry an elevated EPSS probability.
+                    "kev": sum(1 for f in active if f.get("kev")),
+                    "high_epss": sum(1 for f in active if (f.get("epss") or 0) >= intel.EPSS_HIGH)},
         "findings": findings,
     }
 
@@ -218,7 +230,9 @@ def to_markdown(rep: dict, lang: str = "en") -> str:
     for fd in rep["findings"]:
         cvss = f"CVSS {fd['cvss']} ({label(fd['score_source'])})"
         cwe = fd["cwe"]
-        tags = "  ".join(x for x in [f"`{fd['severity']}`", cvss, cwe,
+        kev = "`🔴 KEV`" if fd.get("kev") else ""
+        epss = f"EPSS {round((fd['epss'] or 0) * 100)}%" if fd.get("epss") is not None else ""
+        tags = "  ".join(x for x in [f"`{fd['severity']}`", kev, epss, cvss, cwe,
                                      taxonomy.owasp_label(fd["owasp"]) if fd["owasp"] else ""] if x)
         out.append(f"### {fd['id']} · {fd['title']}")
         out.append(tags)

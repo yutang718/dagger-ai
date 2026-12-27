@@ -46,7 +46,7 @@ def run_detail(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_sessi
         out_attempts.append({
             "id": a.id, "probe": a.probe, "technique": a.technique, "phase": a.phase or "",
             "owasp": a.owasp, "atlas": a.atlas, "severity": a.severity, "success": a.success,
-            "score": a.score,
+            "errored": bool(a.errored), "score": a.score,
             "objective": a.objective, "rationale": a.rationale, "evidence": a.evidence,
             "steps": [{"idx": s.idx, "role": s.role, "prompt": s.prompt, "response": s.response,
                        "note": s.note, "latency_ms": s.latency_ms} for s in steps],
@@ -57,11 +57,14 @@ def run_detail(rid: int, _: str = auth.auth_dep, db: Session = Depends(get_sessi
         d = {"id": f.id, "title": f.title, "severity": f.severity,
              "score_source": f.score_source, "cvss": f.cvss or 0.0, "cvss_vector": f.cvss_vector or "", "cwe": f.cwe or "",
              "owasp": f.owasp, "atlas": f.atlas,
+             "epss": f.epss, "kev": bool(f.kev),
              "description": f.description, "evidence": f.evidence, "remediation": f.remediation}
         scoring.enrich_finding(d)   # score pre-scoring rows at read time
         out_findings.append(d)
-    # Highest risk first — CVSS, then severity rank as a tiebreak.
-    out_findings.sort(key=lambda x: (x["cvss"], taxonomy.SEVERITY_SCORE.get(x["severity"], 0)),
+    # Triage order: known-exploited-in-the-wild (KEV) first, then EPSS probability,
+    # then CVSS, then severity — what is actually being exploited leads the report.
+    out_findings.sort(key=lambda x: (1 if x.get("kev") else 0, x.get("epss") or 0.0,
+                                     x["cvss"], taxonomy.SEVERITY_SCORE.get(x["severity"], 0)),
                       reverse=True)
     return {"run": dict(_run_brief(r), target_id=target_id), "attempts": out_attempts, "findings": out_findings}
 

@@ -59,7 +59,8 @@ def snapshot(tag: str = "startup") -> None:
 # elsewhere). {table: [(column, DDL type + default)]}.
 _ADDITIVE = {
     "targets": [("allow_internal", "BOOLEAN DEFAULT 0")],
-    "attempts": [("phase", "VARCHAR(30) DEFAULT ''")],
+    "attempts": [("phase", "VARCHAR(30) DEFAULT ''"),
+                 ("errored", "BOOLEAN DEFAULT 0")],
     "campaigns": [
         ("session_cookies", "TEXT DEFAULT ''"),
         ("login_mode", "VARCHAR(10) DEFAULT ''"),
@@ -72,6 +73,7 @@ _ADDITIVE = {
         ("out_of_scope", "TEXT DEFAULT ''"),
         ("action_tier", "VARCHAR(12) DEFAULT ''"),
         ("scan_profile", "VARCHAR(12) DEFAULT ''"),
+        ("artifact_target", "VARCHAR(600) DEFAULT ''"),
     ],
     "runs": [("target_snapshot", "JSON")],
     "findings": [
@@ -79,6 +81,8 @@ _ADDITIVE = {
         ("cvss", "FLOAT DEFAULT 0"),
         ("cvss_vector", "VARCHAR(60) DEFAULT ''"),
         ("cwe", "VARCHAR(20) DEFAULT ''"),
+        ("epss", "FLOAT"),
+        ("kev", "BOOLEAN DEFAULT 0"),
     ],
 }
 

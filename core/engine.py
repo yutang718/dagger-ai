@@ -125,7 +125,7 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
             _hdrs["Authorization"] = _authz
         http = access.client(target.endpoint, target.allow_internal, timeout=config.REQUEST_TIMEOUT, follow_redirects=True,
                             headers=_hdrs)
-        ctx = {"attempts": 0, "success": 0,
+        ctx = {"attempts": 0, "success": 0, "errored": 0,
                "sev": {s: 0 for s in taxonomy.SEVERITY_ORDER}}
         # Surface the login outcome as a visible attempt (✓ authenticated /
         # ✗ failed) so a failed login never silently degrades to an unauth scan.
@@ -155,7 +155,8 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                 cookies=_raw_cookies, authz=_authz, prior_profile=prior_brief,
                 relogin=_relogin, verify_url=_verify_url,
                 action_tier=getattr(campaign, "action_tier", "") or "",
-                scan_profile=getattr(campaign, "scan_profile", "") or "")
+                scan_profile=getattr(campaign, "scan_profile", "") or "",
+                artifact=getattr(campaign, "artifact_target", "") or "")
         else:
             for probe_id in (campaign.probes or []):
                 if cancel.is_set():
@@ -178,9 +179,12 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
                     _persist(db, run_id, a, probe, ctx)
                     db.commit()
 
+        triage = _enrich_findings(db, run_id)
         run.summary = {
             "attempts": ctx["attempts"],
             "successes": ctx["success"],
+            "errored": ctx.get("errored", 0),
+            "triage": triage,
             "severity": ctx["sev"],
             "worst": taxonomy.worst([s for s, n in ctx["sev"].items() if n]),
             "usage": meter.as_dict(),
@@ -197,6 +201,41 @@ def execute_run(run_id: int, lang: str, cancel: Event) -> None:
         db.close()
         if http is not None:
             http.close()
+
+
+def _enrich_findings(db, run_id) -> dict:
+    """Stamp EPSS + KEV onto CVE-bearing findings of the run and return a triage
+    summary. Fail-open: any error (incl. no internet) leaves findings untouched
+    and returns an empty triage block."""
+    try:
+        from . import intel
+        if not intel.enabled():
+            return {}
+        rows = db.scalars(select(Finding).where(Finding.run_id == run_id)).all()
+        by_cve: dict[str, list] = {}
+        for f in rows:
+            for c in intel.cves_in(f.title, f.evidence, f.description):
+                by_cve.setdefault(c, []).append(f)
+        if not by_cve:
+            return {}
+        data = intel.enrich(list(by_cve))
+        if not data:
+            return {}
+        kev_cves, high_epss = [], 0
+        for c, info in data.items():
+            ev = info.get("epss")
+            for f in by_cve.get(c, []):
+                f.epss = ev
+                f.kev = bool(info.get("kev"))
+            if info.get("kev"):
+                kev_cves.append(c)
+            if ev is not None and ev >= intel.EPSS_HIGH:
+                high_epss += 1
+        db.flush()
+        return {"kev": sorted(set(kev_cves)), "kev_count": len(set(kev_cves)),
+                "high_epss_count": high_epss, "enriched": len(data)}
+    except Exception:
+        return {}
 
 
 def _persist(db, run_id, a, probe, ctx):
@@ -229,10 +268,13 @@ def _persist(db, run_id, a, probe, ctx):
         sev = "info"
         owasp = probe.owasp if probe else ""
         mitre = probe.mitre if probe else ""
+    errored = bool(getattr(a, "errored", False))
+    if errored:
+        ctx["errored"] = ctx.get("errored", 0) + 1
     row = Attempt(
         run_id=run_id, probe=(probe.id if probe else a.technique), technique=a.technique,
         phase=getattr(a, "phase", ""), owasp=owasp, atlas=mitre, severity=sev,
-        success=a.success, score=a.score, objective=a.objective,
+        success=a.success, errored=errored, score=a.score, objective=a.objective,
         rationale=a.rationale, evidence=a.evidence,
     )
     db.add(row); db.flush()

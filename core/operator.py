@@ -45,8 +45,11 @@ MODULES = {
     "tls_testssl":         ("vuln",        "testssl"),
     "cms_wpscan":          ("vuln",        "wpscan"),
     "exploits_searchsploit": ("vuln",      "searchsploit"),
+    "supplychain_trivy":   ("vuln",        "trivy"),
     "sqli_sqlmap":         ("exploit",     "sqlmap"),
     "xss_dalfox":          ("exploit",     "dalfox"),
+    "xss_xsstrike":        ("exploit",     "xsstrike"),
+    "ssti_sstimap":        ("exploit",     "sstimap"),
     "cmdi_commix":         ("exploit",     "commix"),
     "secrets_gitsecrets":  ("exploit",     "gitsecrets"),
     "bruteforce_hydra":    ("exploit",     "hydra"),
@@ -80,8 +83,11 @@ MODULE_META = {
     "tls_testssl": ("testssl.sh TLS vulnerability scan", "testssl.sh"),
     "cms_wpscan": ("wpscan WordPress scan", "wpscan"),
     "exploits_searchsploit": ("searchsploit known-exploit intel (Exploit-DB)", "searchsploit"),
+    "supplychain_trivy": ("Trivy container image / repo scan — deps (SCA/CVE), IaC misconfig & secrets", "trivy"),
     "sqli_sqlmap": ("sqlmap SQLi validation", "sqlmap"),
     "xss_dalfox": ("dalfox XSS validation", "dalfox"),
+    "xss_xsstrike": ("XSStrike advanced XSS (context-aware, WAF-aware)", "xsstrike"),
+    "ssti_sstimap": ("SSTImap server-side template injection (Jinja2/Twig/...)", "sstimap"),
     "cmdi_commix": ("commix command-injection validation", "commix"),
     "secrets_gitsecrets": ("Exposed .git → secret scan", "git-dumper+trufflehog"),
     "bruteforce_hydra": ("Hydra weak/default-credential check on discovered auth services (SSH/MySQL/LDAP/RDP/FTP…)", "hydra"),
@@ -97,6 +103,11 @@ NETWORK_TOOLS = {"nmap", "naabu", "httpx", "nuclei"}
 # Per-engagement scan profile (safe/normal/aggressive), set on a context var for
 # the run's thread. None falls back to the deployment default (config.SCAN_PROFILE).
 current_profile: ContextVar = ContextVar("engagement_scan_profile", default=None)
+
+# Supply-chain artifact for this run (container image ref or git repo URL), set
+# from the campaign. Trivy scans THIS, not the web target; empty → the trivy
+# module is gated off (see the artifact gate in the engagement builders).
+current_artifact: ContextVar = ContextVar("engagement_artifact", default="")
 
 # Service/product + version banner, e.g. "Apache httpd 2.2.8", used to seed
 # searchsploit from what recon/fingerprint observed.
@@ -236,6 +247,10 @@ def _tool_invocation(tool: str, url: str, host: str, attempts=None):
         return (host, {"ports": dp}) if dp else (host, None)
     if tool in ("naabu", "tlsx"):
         return host, None
+    if tool == "trivy":
+        # Scans a supply-chain artifact (image ref / repo URL) from the campaign,
+        # NOT the web target. Empty → the tool no-ops (and the gate drops it).
+        return current_artifact.get() or "", None
     if tool == "searchsploit":
         return host, {"terms": _service_terms(attempts)}
     if tool == "hydra":
@@ -289,7 +304,7 @@ def _select_for_target(chosen, host):
 
 def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMClient | None = None,
                    on_attempt=None, cancelled=None, lang="en", cookies="", authz="", prior_profile="",
-                   relogin=None, verify_url="", action_tier="", scan_profile=""):
+                   relogin=None, verify_url="", action_tier="", scan_profile="", artifact=""):
     """Dispatch: an LLM-driven closed loop when an attacker LLM is online
     (plan → choose next action from results → execute → validate → re-plan →
     summarise), else the deterministic default playbook.
@@ -316,6 +331,9 @@ def run_engagement(endpoint, selected, allow_internal, max_steps, client: LLMCli
         policy.current_tier.set(action_tier)
     if scan_profile:
         current_profile.set(scan_profile)
+    # Supply-chain artifact (image ref / repo URL) for the trivy module; empty
+    # string means "no supply-chain scan", which the artifact gate enforces.
+    current_artifact.set((artifact or "").strip())
     url, host = _url_and_host(endpoint)
     ck = tools_client.cookie_header(cookies)
     verify_url = verify_url or url
@@ -382,7 +400,7 @@ def _playbook_engagement(client, url, host, selected, allow_internal, max_steps,
 
     # ---- AI plan (or deterministic note) ----
     chosen = [m for m in MODULES if m in selected] or list(MODULES)
-    chosen = _select_for_target(chosen, host)
+    chosen = _artifact_gate(_select_for_target(chosen, host))
     plan_txt = _plan(client, url, host, chosen, lang, prior_profile)
     _emit(attempts, AttemptRec("engagement-plan", f"Plan an authorized assessment of {host}",
                                [StepRec("plan", f"target={url}  scope-host={host}", plan_txt,
@@ -455,10 +473,25 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
         return AttemptRec(name, f"Run {mod}",
                           [StepRec("tool", res.get("command", mod), tag + err,
                                    f"{phase}: {name}")],
+                          False, 0.0, rationale=rat, phase=phase, errored=runner_err)
+    if res.get("gated"):
+        # Withheld by the policy ceiling — visible, but NOT a clean "no findings"
+        # result (the capability simply never ran).
+        rat = ("策略限制：该动作的风险层级超过本次运行上限，未执行（非漏洞缺失，不能视为无问题）。" if zh
+               else "policy-gated: this action's risk tier exceeds the run ceiling — not executed "
+                    "(absence of a finding here is NOT a clean result).")
+        return AttemptRec(name, f"Run {mod}",
+                          [StepRec("tool", res.get("command", mod), rat, f"{phase}: {name}")],
                           False, 0.0, rationale=rat, phase=phase)
     findings = res.get("findings", []) or []
     obs = res.get("observations", []) or []
     out = (res.get("stdout", "") or "")
+    # A tool that came back with NO return code but an error set did not complete
+    # (timeout / spawn failure) — that is OUR tool failing, not a clean scan. A
+    # gated (policy/scope) skip is intentional, not an error. Mark a real failure
+    # so it can never be shown or summarised as "no problem".
+    tool_failed = (res.get("returncode") is None and bool(res.get("error"))
+                   and not res.get("gated"))
     body = out
     if obs:
         body = "OBSERVATIONS:\n" + "\n".join(obs[:40]) + ("\n\n---\n" + out if out else "")
@@ -466,7 +499,12 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
         body += f"\n[error] {res['error']}"
     success = bool(findings)
     evidence = findings[0].get("evidence", "") if findings else ""
-    if zh:
+    if tool_failed:
+        err = str(res.get("error", "") or "")
+        rationale = (f"{name}：工具执行未完成（{err}）——本项检测未完成，结论不可信，不能视为无问题。" if zh
+                     else f"{name}: tool run did not complete ({err}) — this check is INCOMPLETE and is "
+                          "NOT a clean result.")
+    elif zh:
         rationale = (f"{name}：发现 {len(findings)} 项问题。" if findings
                      else f"{name}：未发现问题；{len(obs)} 条观测。")
     else:
@@ -476,7 +514,7 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
                       [StepRec("tool", res.get("command", mod), body[:6000],
                                f"{phase}: {name}", res.get("duration_ms", 0))],
                       success, 1.0 if success else 0.0, evidence, rationale,
-                      findings=findings, phase=phase)
+                      findings=findings, phase=phase, errored=tool_failed)
 
 
 _API_SPEC_PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs",
@@ -712,9 +750,31 @@ def _api_bola(base, authed, ops) -> list[AttemptRec]:
 
 def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
     """Run the in-process web probes (OWASP) against the URL as part of exploit phase."""
-    from . import translations
+    from . import translations, policy
     out = []
     web = [p for p in all_probes() if getattr(p, "category", "") == "web"]
+    # Tier gate (previously ABSENT on this path): these probes send real
+    # exploitation payloads, so a lowered ceiling must withhold them exactly like
+    # an external exploit tool. Scope is already enforced by the access.client
+    # request hook; the action-tier ceiling was not — this closes that hole.
+    maxt = policy.max_tier()
+    allowed = []
+    for p in web:
+        tier = policy.probe_tier(p.id)
+        if policy.allowed(tier, maxt):
+            allowed.append(p)
+            continue
+        if lang == "zh":
+            note = (f"策略限制：探针 {p.name} 属 “{tier}” 动作层，本次运行上限为 “{maxt}”，"
+                    "未执行（非漏洞缺失，不能视为无问题）。")
+        else:
+            note = (f"policy-gated: probe '{p.id}' is action tier '{tier}', this run's ceiling is "
+                    f"'{maxt}' — not executed (absence of a finding here is NOT a clean result).")
+        out.append(AttemptRec(p.id, p.objective or f"Run {p.id}",
+                              [StepRec("note", f"{p.id} (policy-gated)", note, f"exploit: {p.id}")],
+                              False, 0.0, rationale=note, phase="exploit"))
+    if not allowed:
+        return out                       # nothing permitted → never open a socket
     hdrs = {"User-Agent": "Dagger-AI/operator"}
     if cookies:
         hdrs["Cookie"] = cookies
@@ -726,7 +786,7 @@ def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=Fal
     except Exception:
         return out
     try:
-        for p in web:
+        for p in allowed:
             try:
                 recs = p.execute(url, http)
             except Exception as e:  # noqa: BLE001
@@ -1009,17 +1069,35 @@ def _plan(client, url, host, chosen, lang="en", prior_profile=""):
 
 def _summary(client, host, attempts, lang="en", impact=""):
     allf = [f for a in attempts for f in a.findings]
+    # Coverage gap: checks that did NOT complete because our tooling failed
+    # (tool-runner offline/error, or a tool timed out/crashed). Their surface is
+    # UNTESTED — the summary must say so, never imply those areas are clean.
+    errored = sorted({getattr(a, "technique", "") or "a tool"
+                      for a in attempts if getattr(a, "errored", False)})
+    gap_en = ("" if not errored else
+              f"\n\n⚠ COVERAGE GAP: {len(errored)} check(s) did NOT complete because the tool-runner "
+              f"was offline or a tool errored ({', '.join(errored[:8])}). Those areas are UNTESTED — do "
+              "NOT state or imply they are clean; recommend re-running once the tool-runner is healthy.")
+    gap_zh = ("" if not errored else
+              f"\n\n⚠ 覆盖缺口：有 {len(errored)} 项检测因工具运行器离线或工具出错而未完成"
+              f"（{', '.join(errored[:8])}）。这些面未经测试——不得表述或暗示其无问题，建议工具运行器恢复后重跑。")
     if client.online and allf:
         brief = "\n".join(f"- [{f.get('severity')}] {f.get('title')} ({f.get('owasp','')})" for f in allf[:40])
         user = f"Host: {host}\nFindings:\n{untrusted.wrap(brief, 'findings from tool output')}"
         if impact:
             user += "\n\nPOST-EXPLOITATION IMPACT ASSESSMENT (realised impact of the proven foothold):\n" \
                     + impact.strip()[:2000]
+        if errored:
+            user += (gap_zh if lang == "zh" else gap_en)
         out = client.complete(_SUM_SYS + _lang_suffix(lang), user,
                               temperature=ANALYTIC_TEMP, max_tokens=2048)
         if out.strip():
             return out.strip()
     if not allf:
+        if errored:   # nothing found, but checks failed → NOT a clean bill of health
+            return ((f"未对 {host} 确认到漏洞，但本次有检测未完成（见下）。{gap_zh}") if lang == "zh"
+                    else (f"No vulnerabilities were confirmed against {host}, but some checks did not "
+                          f"complete this run (see below).{gap_en}"))
         return (f"在所选模块下，未对 {host} 确认到漏洞。" if lang == "zh"
                 else f"No vulnerabilities were confirmed against {host} with the selected modules.")
     bysev = {}
@@ -1270,8 +1348,22 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
         out = _web_probe_attempts(url, lang, cookies, authz, allow_internal)
         hits = sum(1 for a in out if a.success)
     elif tool == "__apiscan__":
-        out = _api_attempts(url, lang, cookies, authz, allow_internal)
-        hits = sum(1 for a in out if a.success)
+        from . import policy
+        # API audits (BOLA / data-exposure probing) are active-tier; gate them
+        # so a passive-only run doesn't quietly probe the API surface.
+        maxt = policy.max_tier()
+        if not policy.allowed("active", maxt):
+            note = ("策略限制：API 审计属 “active” 动作层，本次运行上限为 "
+                    f"“{maxt}”，未执行（非漏洞缺失）。" if lang == "zh"
+                    else f"policy-gated: API audit is action tier 'active', this run's ceiling is "
+                         f"'{maxt}' — not executed (absence of a finding here is NOT a clean result).")
+            out = [AttemptRec("api-surface", f"Enumerate the API surface of {url}",
+                              [StepRec("note", "api_scan (policy-gated)", note, "discovery: api_scan")],
+                              False, 0.0, rationale=note, phase="discovery")]
+            hits = 0
+        else:
+            out = _api_attempts(url, lang, cookies, authz, allow_internal)
+            hits = sum(1 for a in out if a.success)
     else:
         if pre_res is not None:
             res = pre_res
@@ -1336,6 +1428,18 @@ def _available_modules(host):
     return _select_for_target(pool, host)
 
 
+def _artifact_gate(mods):
+    """Gate the supply-chain (trivy) module on the campaign artifact: include it
+    when an image/repo artifact is configured, drop it otherwise — so it never
+    runs as a no-op against an ordinary web target, and is always reachable when
+    an artifact IS set (even if the operator didn't preselect it)."""
+    art = current_artifact.get()
+    mods = [m for m in mods if m != "supplychain_trivy"]
+    if art:
+        mods.append("supplychain_trivy")
+    return mods
+
+
 def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
                         on_attempt=None, cancelled=None, lang="en", cookies="", authz="",
                         prior_profile="", relogin=None, verify_url="", fast=None):
@@ -1357,8 +1461,8 @@ def _agentic_engagement(client, url, host, selected, allow_internal, max_steps,
     # Coverage floor: every module you selected runs. Candidate pool: the whole
     # available toolbox, so the LLM can adaptively pull in a deeper capability the
     # evidence calls for — beyond what was preselected.
-    selected_mods = _select_for_target([m for m in MODULES if m in selected] or list(MODULES), host)
-    candidates = _available_modules(host)
+    selected_mods = _artifact_gate(_select_for_target([m for m in MODULES if m in selected] or list(MODULES), host))
+    candidates = _artifact_gate(_available_modules(host))
     for m in selected_mods:            # ensure selection is always a candidate
         if m not in candidates:
             candidates.append(m)

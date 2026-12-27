@@ -65,6 +65,10 @@ class Campaign(Base):
     # scan_profile: "" | safe | normal | aggressive (how fast/loud active scans are).
     action_tier = Column(String(12), default="")
     scan_profile = Column(String(12), default="")
+    # Supply-chain scan artifact: a container image reference (e.g. "nginx:1.25")
+    # or a git repo URL. When set, the trivy module scans THIS (deps/SCA + IaC
+    # misconfig + secrets), independently of the web target.
+    artifact_target = Column(String(600), default="")
     # Auto-login: instead of pasting cookies, give credentials and the platform
     # logs in before each run, captures the session (Set-Cookie and/or a bearer
     # token), and injects it into probes + tools so scans reach pages behind the
@@ -109,6 +113,10 @@ class Attempt(Base):
     atlas = Column(String(40), default="")
     severity = Column(String(20), default="info")
     success = Column(Boolean, default=False)
+    # True when our tooling failed to complete this check (tool-runner offline /
+    # errored, or a tool timed out/crashed). Distinct from success=False, which
+    # means "ran, nothing found" — an errored attempt is NOT a clean result.
+    errored = Column(Boolean, default=False)
     score = Column(Float, default=0.0)
     objective = Column(RedactedText, default="")
     rationale = Column(RedactedText, default="")     # why the judge scored it this way
@@ -158,6 +166,9 @@ class Finding(Base):
     cwe = Column(String(20), default="")          # e.g. CWE-89
     owasp = Column(String(20), default="")
     atlas = Column(String(40), default="")
+    # Threat intel (populated post-run for CVE-bearing findings; null = unknown).
+    epss = Column(Float, nullable=True)           # FIRST.org exploit probability 0..1
+    kev = Column(Boolean, default=False)          # in CISA Known-Exploited catalogue
     description = Column(RedactedText, default="")
     evidence = Column(RedactedText, default="")
     remediation = Column(RedactedText, default="")

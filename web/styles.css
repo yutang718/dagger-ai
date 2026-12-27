@@ -195,6 +195,16 @@ tr.rowlink[class*="sev-row-"]:hover td:first-child{border-left-color:var(--sev)}
 .badge.cvss-medium{background:color-mix(in srgb,var(--med) 16%,transparent);color:var(--med);border-color:color-mix(in srgb,var(--med) 40%,transparent)}
 .badge.cvss-low{background:color-mix(in srgb,var(--low) 16%,transparent);color:var(--low);border-color:color-mix(in srgb,var(--low) 40%,transparent)}
 .badge.cvss-info{background:color-mix(in srgb,var(--info) 13%,transparent);color:var(--info)}
+.badge.err{background:color-mix(in srgb,var(--crit) 16%,transparent);color:var(--crit);
+  border:1px solid color-mix(in srgb,var(--crit) 45%,transparent)}
+/* threat-intel triage: exploited-in-the-wild (KEV) + EPSS probability */
+.badge.kev{background:var(--crit);color:#fff;letter-spacing:.3px}
+.badge.epss-hi{background:color-mix(in srgb,var(--high) 16%,transparent);color:var(--high);
+  border:1px solid color-mix(in srgb,var(--high) 45%,transparent)}
+.epss{font-family:var(--mono);font-size:11px;color:var(--muted);margin-left:6px;white-space:nowrap}
+.triage-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 14px;
+  padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--crit) 35%,var(--line));
+  background:color-mix(in srgb,var(--crit) 6%,var(--panel2))}
 .tag.cwe{color:var(--ink);border-color:var(--accent)}
 button.exp{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:8px;
   padding:10px 16px;font-weight:600;cursor:pointer;transition:.15s}
@@ -291,6 +301,7 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .mtile .mv{font-size:24px;font-weight:800} .mtile .ml{color:var(--muted);font-size:11px;margin-top:3px;
   text-transform:uppercase;letter-spacing:.05em}
 .mtile .mv.sm{font-size:15px;font-family:var(--mono)}
+.mtile .msev{margin-top:4px;min-height:14px;font-size:11px;font-weight:600;display:flex;flex-wrap:wrap;gap:2px 8px}
 .spark{display:block;width:100%;height:70px}
 /* ---- Live Monitor wall-board (horizontal extension) ---- */
 #main.wide{max-width:1760px}
@@ -305,6 +316,8 @@ button.exp:hover{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) i
 .feed{max-height:clamp(360px,60vh,820px);overflow:auto;display:flex;flex-direction:column;gap:7px;margin-top:12px}
 .fev{border:1px solid var(--line);border-radius:8px;padding:8px 11px;background:var(--panel2)}
 .fev.ok{border-color:color-mix(in srgb,var(--crit) 45%,var(--line))}
+/* a tool-runner/tool error — flag it loudly, never let it read as a clean pass */
+.fev.err{border-left:3px solid var(--crit);background:color-mix(in srgb,var(--crit) 7%,var(--panel2))}
 .pchip{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);
   background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:1px 8px;white-space:nowrap}
 .pdot{width:7px;height:7px;border-radius:50%;flex:none}

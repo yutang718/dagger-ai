@@ -12,6 +12,12 @@ const riskStatuses = ["open","confirmed","in_progress","fixed","verified","reope
 const reportOption = (value,label,selected) =>
   `<option value="${esc(value)}" ${selected===value?"selected":""}>${esc(label)}</option>`;
 
+/* Threat-intel chips — the core triage signal: exploited-in-the-wild (CISA KEV)
+   and EPSS exploitation probability. */
+const kevBadge = f => f.kev ? `<span class="badge kev" title="CISA KEV">KEV</span>` : "";
+const epssChip = f => (f.epss!=null)
+  ? `<span class="epss" title="EPSS — ${riskText("epssHint")}">EPSS ${(f.epss*100).toFixed(f.epss<0.1?1:0)}%</span>` : "";
+
 
 
 function reportQuery(){
@@ -80,8 +86,14 @@ function renderReport(rep,query){
     [["total",summary.total],["active",summary.active],["fixed",summary.by_status.fixed||0],["verified",summary.by_status.verified||0]];
   const filter=(id,keys,first)=>`<select aria-label="${R(first)}" id="${id}">${reportOption("",R(first),"")}
     ${keys.map(k=>reportOption(k,R(k))).join("")}</select>`;
+  const kevN=summary.kev||0, hiEpss=summary.high_epss||0;
+  const triageBar = (kevN||hiEpss)?`<div class="triage-bar">
+      ${kevN?`<span class="badge kev">🔴 ${R("kevExploited")} ×${kevN}</span>`:""}
+      ${hiEpss?`<span class="badge epss-hi">⚠ ${R("highEpss")} ×${hiEpss}</span>`:""}
+      <span class="no">${R("triageHint")}</span></div>`:"";
   $("#report-content").innerHTML=`
     <div class="report-metrics">${metrics.map(([key,value])=>`<div class="panel"><span>${R(key)}</span><b>${value}</b></div>`).join("")}</div>
+    ${triageBar}
     ${rep.inferred_scope?`<p class="note">${R("inferred")}</p>`:""}
     ${rep.partial?`<p class="warn">${R("partial")}</p>`:""}
     ${c?`<p class="note">#${c.baseline_id} → #${c.run_id} · ${R("caution")} ${c.different_campaigns?R("different"):""}</p>`:""}
@@ -111,8 +123,8 @@ function renderReport(rep,query){
       <th>${t("report.findings")}</th><th>${R("score")}</th>${c?`<th>${R("change")}</th>`:""}
       <th>${R("state")}</th><th>${R("observed")}</th></tr></thead>
       <tbody>${rows.map((f,i)=>`<tr class="rowlink sev-row-${esc(f.severity)}" data-risk="${i}">
-        <td><button class="risk-link">${esc(f.title)}</button><div class="risk-sub"><span class="badge sev-${esc(f.severity)}">${esc(sevLabel(f.severity))}</span> · ${esc(f.cwe||f.owasp||f.id)}</div></td>
-        <td>${f.baseline&&f.change==="persistent"?cvssChip(f.baseline)+" → ":""}${cvssChip(f)}</td>
+        <td><button class="risk-link">${esc(f.title)}</button><div class="risk-sub"><span class="badge sev-${esc(f.severity)}">${esc(sevLabel(f.severity))}</span>${f.kev?" "+kevBadge(f):""} · ${esc(f.cwe||f.owasp||f.id)}</div></td>
+        <td>${f.baseline&&f.change==="persistent"?cvssChip(f.baseline)+" → ":""}${cvssChip(f)}${epssChip(f)}</td>
         ${c?`<td><span class="risk-change ${f.change}">${R(f.change)}</span></td>`:""}
         <td><span class="tag">${R(f.status)}</span></td>
         <td class="mono">#${f.first_run_id}${f.count>1?" → #"+f.last_run_id+" (×"+f.count+")":""}</td>
@@ -134,7 +146,7 @@ function retestHtml(rt){
 function riskDrawer(rep,f){
   const R=riskText;
   openDrawer(`<button class="close-x ghost" data-close-drawer>×</button>
-    <h2>${esc(f.title)}</h2><div class="row">${cvssChip(f)} ${esc(sevLabel(f.severity))} · #${f.run_id} · ${R(f.status)}</div>
+    <h2>${esc(f.title)}</h2><div class="row">${kevBadge(f)}${epssChip(f)}${cvssChip(f)} ${esc(sevLabel(f.severity))} · #${f.run_id} · ${R(f.status)}</div>
     <p class="no mono">${esc(f.endpoint)} · ${esc(f.risk_id.slice(0,16))}</p>
     ${f.description?`<p>${esc(f.description)}</p>`:""}
     <form id="risk-edit">

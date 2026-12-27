@@ -16,15 +16,30 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
+import oast
 import tools
 
 app = FastAPI(title="Dagger-AI tool-runner")
 TOKEN = os.getenv("TOOL_RUNNER_TOKEN", "")
+
+# Built-in OAST catcher (see oast.py + core/oast.py). OAST_HOST is the
+# target-reachable address of THIS runner that gets planted in callback URLs;
+# the default is the runner's service name on the bundled lab network, which the
+# demo targets can reach. Point it at a routable host for external engagements.
+OAST = oast.OastStore()
+OAST_HOST = os.getenv("DAGGER_OAST_HOST", "tool-runner:9020")
+# Callback scheme. Default cleartext: an OAST catcher receives blind out-of-band
+# callbacks (SSRF/RCE payloads that can only speak http) from the target to this
+# internal host — TLS is not available there. Set DAGGER_OAST_SCHEME=https when
+# the catcher is fronted by a TLS terminator for external engagements.
+OAST_SCHEME = os.getenv("DAGGER_OAST_SCHEME", "http")
 
 
 NUCLEI_TEMPLATES_DIR = os.path.expanduser("~/nuclei-templates")
@@ -104,6 +119,44 @@ def run(body: RunIn, x_runner_token: str = Header(default="")):
     if body.auth_header:
         opts["auth_header"] = body.auth_header
     return fn(body.target, opts)
+
+
+class OastPollIn(BaseModel):
+    correlation_id: str
+
+
+@app.post("/oast/register")
+def oast_register(x_runner_token: str = Header(default="")):
+    """Mint a correlation token + the callback URL to plant in a blind payload."""
+    _auth(x_runner_token)
+    token = OAST.register()
+    return {"correlation_id": token, "url": f"{OAST_SCHEME}://{OAST_HOST}/oast/c/{token}",
+            "host": OAST_HOST}
+
+
+@app.api_route("/oast/c/{token}",
+               methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+def oast_catch(token: str, request: Request):
+    """The callback endpoint a target hits out-of-band. UNAUTHENTICATED by design
+    (the target can't send the runner token), but it only records for a token the
+    app registered, and returns a benign 200 so the target's fetch 'succeeds'."""
+    OAST.record(token, {
+        "ts": time.time(),
+        "remote": request.client.host if request.client else "",
+        "method": request.method,
+        "path": str(request.url.path),
+        "ua": request.headers.get("user-agent", "")[:200],
+    })
+    return PlainTextResponse("ok")
+
+
+@app.post("/oast/poll")
+def oast_poll(body: OastPollIn, x_runner_token: str = Header(default="")):
+    """Report the interactions a correlation token has seen so far."""
+    _auth(x_runner_token)
+    hits = OAST.poll(body.correlation_id)
+    return {"correlation_id": body.correlation_id, "hits": hits or [],
+            "known": hits is not None}
 
 
 def _auth(token: str):
