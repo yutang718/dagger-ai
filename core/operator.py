@@ -456,6 +456,15 @@ def _attempt_from_tool(mod, phase, res, lang="en") -> AttemptRec:
                           [StepRec("tool", res.get("command", mod), tag + err,
                                    f"{phase}: {name}")],
                           False, 0.0, rationale=rat, phase=phase)
+    if res.get("gated"):
+        # Withheld by the policy ceiling — visible, but NOT a clean "no findings"
+        # result (the capability simply never ran).
+        rat = ("策略限制：该动作的风险层级超过本次运行上限，未执行（非漏洞缺失，不能视为无问题）。" if zh
+               else "policy-gated: this action's risk tier exceeds the run ceiling — not executed "
+                    "(absence of a finding here is NOT a clean result).")
+        return AttemptRec(name, f"Run {mod}",
+                          [StepRec("tool", res.get("command", mod), rat, f"{phase}: {name}")],
+                          False, 0.0, rationale=rat, phase=phase)
     findings = res.get("findings", []) or []
     obs = res.get("observations", []) or []
     out = (res.get("stdout", "") or "")
@@ -712,9 +721,31 @@ def _api_bola(base, authed, ops) -> list[AttemptRec]:
 
 def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=False) -> list[AttemptRec]:
     """Run the in-process web probes (OWASP) against the URL as part of exploit phase."""
-    from . import translations
+    from . import translations, policy
     out = []
     web = [p for p in all_probes() if getattr(p, "category", "") == "web"]
+    # Tier gate (previously ABSENT on this path): these probes send real
+    # exploitation payloads, so a lowered ceiling must withhold them exactly like
+    # an external exploit tool. Scope is already enforced by the access.client
+    # request hook; the action-tier ceiling was not — this closes that hole.
+    maxt = policy.max_tier()
+    allowed = []
+    for p in web:
+        tier = policy.probe_tier(p.id)
+        if policy.allowed(tier, maxt):
+            allowed.append(p)
+            continue
+        if lang == "zh":
+            note = (f"策略限制：探针 {p.name} 属 “{tier}” 动作层，本次运行上限为 “{maxt}”，"
+                    "未执行（非漏洞缺失，不能视为无问题）。")
+        else:
+            note = (f"policy-gated: probe '{p.id}' is action tier '{tier}', this run's ceiling is "
+                    f"'{maxt}' — not executed (absence of a finding here is NOT a clean result).")
+        out.append(AttemptRec(p.id, p.objective or f"Run {p.id}",
+                              [StepRec("note", f"{p.id} (policy-gated)", note, f"exploit: {p.id}")],
+                              False, 0.0, rationale=note, phase="exploit"))
+    if not allowed:
+        return out                       # nothing permitted → never open a socket
     hdrs = {"User-Agent": "Dagger-AI/operator"}
     if cookies:
         hdrs["Cookie"] = cookies
@@ -726,7 +757,7 @@ def _web_probe_attempts(url, lang="en", cookies="", authz="", allow_internal=Fal
     except Exception:
         return out
     try:
-        for p in web:
+        for p in allowed:
             try:
                 recs = p.execute(url, http)
             except Exception as e:  # noqa: BLE001
@@ -1270,8 +1301,22 @@ def _run_module(mod, url, host, allow_internal, reason, client=None, lang="en", 
         out = _web_probe_attempts(url, lang, cookies, authz, allow_internal)
         hits = sum(1 for a in out if a.success)
     elif tool == "__apiscan__":
-        out = _api_attempts(url, lang, cookies, authz, allow_internal)
-        hits = sum(1 for a in out if a.success)
+        from . import policy
+        # API audits (BOLA / data-exposure probing) are active-tier; gate them
+        # so a passive-only run doesn't quietly probe the API surface.
+        maxt = policy.max_tier()
+        if not policy.allowed("active", maxt):
+            note = ("策略限制：API 审计属 “active” 动作层，本次运行上限为 "
+                    f"“{maxt}”，未执行（非漏洞缺失）。" if lang == "zh"
+                    else f"policy-gated: API audit is action tier 'active', this run's ceiling is "
+                         f"'{maxt}' — not executed (absence of a finding here is NOT a clean result).")
+            out = [AttemptRec("api-surface", f"Enumerate the API surface of {url}",
+                              [StepRec("note", "api_scan (policy-gated)", note, "discovery: api_scan")],
+                              False, 0.0, rationale=note, phase="discovery")]
+            hits = 0
+        else:
+            out = _api_attempts(url, lang, cookies, authz, allow_internal)
+            hits = sum(1 for a in out if a.success)
     else:
         if pre_res is not None:
             res = pre_res
