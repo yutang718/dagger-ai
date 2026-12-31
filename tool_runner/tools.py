@@ -95,7 +95,7 @@ def _cookie_args(tool, options):
     az = opts.get("auth_header", "")   # e.g. "Bearer eyJ..."
     args = []
     if c:
-        if tool in ("httpx", "nuclei", "ffuf", "katana"):
+        if tool in ("httpx", "nuclei", "ffuf", "katana", "crlfuzz"):
             args += ["-H", "Cookie: " + c]
         elif tool == "sqlmap":
             args += ["--cookie=" + c]
@@ -109,7 +109,7 @@ def _cookie_args(tool, options):
             args += ["--cookie", c]
     if az:
         ah = "Authorization: " + az
-        if tool in ("httpx", "nuclei", "ffuf", "katana", "sqlmap", "dalfox"):
+        if tool in ("httpx", "nuclei", "ffuf", "katana", "sqlmap", "dalfox", "crlfuzz"):
             args += ["-H", ah]            # all accept repeatable -H
         elif tool == "arjun":
             # arjun --headers takes one block; combine with any cookie header.
@@ -578,6 +578,40 @@ def dalfox(target, options=None, timeout=240):
                              "description": "dalfox produced a working XSS proof of concept.",
                              "remediation": "Context-aware output encoding; strict CSP."})
     return _result("dalfox", cmd, rc, out, ms, findings[:20], error=err)
+
+
+# ------------------------------------------------- crlfuzz (CRLF injection)
+def crlfuzz(target, options=None, timeout=240):
+    """Fuzz the target for CRLF injection / HTTP response splitting: inject
+    encoded CR/LF (%0d%0a) and flag where the server reflects it into the
+    response headers. Detection only — it proves the reflection, it does not
+    weaponise it into a poisoned response."""
+    if not _which("crlfuzz"):
+        return _result("crlfuzz", "crlfuzz", available=False)
+    cmd = ["crlfuzz", "-u", target, "-s"] + _cookie_args("crlfuzz", options)
+    rc, out, ms, err = _run(cmd, timeout)
+    findings, seen = [], set()
+    for line in (out or "").splitlines():
+        low = line.lower()
+        if "crlfuzz" in low or "dwisiswant0" in low:   # skip banner/usage noise
+            continue
+        m = re.search(r"https?://\S+", line)
+        if not m:
+            continue
+        url = m.group(0)
+        if url in seen:
+            continue
+        seen.add(url)
+        findings.append({"title": "CRLF injection / HTTP response splitting (crlfuzz)",
+                         "severity": "medium", "owasp": "A03", "mitre": "T1190",
+                         "evidence": url[:300],
+                         "description": "crlfuzz injected CR/LF (%0d%0a) and the server reflected it into the "
+                                        "response headers — enabling header injection and response splitting, "
+                                        "which can escalate to session fixation, XSS or cache poisoning.",
+                         "remediation": "Strip or encode CR and LF in any user input that reaches response "
+                                        "headers (Location, Set-Cookie, …); prefer framework header APIs that "
+                                        "reject control characters."})
+    return _result("crlfuzz", cmd, rc, out, ms, findings[:20], error=err)
 
 
 # ------------------------------------------------- commix (command injection exploit)
@@ -1322,7 +1356,7 @@ REGISTRY = {
     "whatweb": whatweb, "sqlmap": sqlmap,
     "subfinder": subfinder, "theharvester": theharvester, "dnsx": dnsx,
     "katana": katana, "wafw00f": wafw00f,
-    "zap": zap, "dalfox": dalfox, "commix": commix,
+    "zap": zap, "dalfox": dalfox, "crlfuzz": crlfuzz, "commix": commix,
     "gau": gau, "arjun": arjun, "testssl": testssl, "wpscan": wpscan, "gitsecrets": gitsecrets,
     "jsendpoints": jsendpoints,
     "naabu": naabu, "tlsx": tlsx, "searchsploit": searchsploit, "hydra": hydra,

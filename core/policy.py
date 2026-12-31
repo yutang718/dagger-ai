@@ -44,6 +44,7 @@ TOOL_TIER = {
     # real exploitation / credential attacks
     "sqlmap": "exploit", "commix": "exploit", "dalfox": "exploit", "hydra": "exploit",
     "gitsecrets": "exploit", "zap": "exploit", "xsstrike": "exploit", "sstimap": "exploit",
+    "crlfuzz": "exploit",
 }
 
 # In-process web probes (core/probes/web.py) → tier. These run through the same
