@@ -100,6 +100,7 @@ MODULE_ZH = {
     "xss_xsstrike": "XSStrike 高级 XSS（上下文感知、绕 WAF）",
     "ssti_sstimap": "SSTImap 服务端模板注入（Jinja2/Twig 等）",
     "cmdi_commix": "commix 命令注入验证",
+    "crli_crlfuzz": "crlfuzz CRLF 注入 / HTTP 响应拆分",
     "secrets_gitsecrets": "暴露的 .git → 密钥扫描",
     "web_probes": "内置 Web 探针（OWASP）",
 }

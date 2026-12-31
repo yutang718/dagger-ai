@@ -32,6 +32,7 @@ RUN for pkg in \
         github.com/projectdiscovery/naabu/v2/cmd/naabu@latest \
         github.com/projectdiscovery/tlsx/cmd/tlsx@latest \
         github.com/hahwul/dalfox/v2@latest \
+        github.com/dwisiswant0/crlfuzz/cmd/crlfuzz@latest \
         github.com/lc/gau/v2/cmd/gau@latest \
         github.com/gitleaks/gitleaks/v8@latest \
         github.com/trufflesecurity/trufflehog/v3@latest ; do \
